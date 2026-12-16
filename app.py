@@ -3,6 +3,7 @@ import io
 import math
 import hashlib
 import inspect
+import uuid
 import urllib.request
 from pathlib import Path
 
@@ -268,16 +269,17 @@ st.markdown(
 # =========================================================
 
 def download_checkpoint():
-    """Mengunduh bobot MobileSAM secara otomatis."""
+    """Mengunduh bobot MobileSAM. Memakai nama file sementara unik agar
+    beberapa proses/rerun yang berjalan bersamaan tidak saling menimpa."""
 
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
     if CHECKPOINT_PATH.exists():
         if CHECKPOINT_PATH.stat().st_size > 1_000_000:
             return
-        CHECKPOINT_PATH.unlink()
+        CHECKPOINT_PATH.unlink(missing_ok=True)
 
-    temporary_path = MODEL_DIR / f"{CHECKPOINT_NAME}.part"
+    temporary_path = MODEL_DIR / f"{CHECKPOINT_NAME}.{uuid.uuid4().hex}.part"
 
     try:
         request = urllib.request.Request(
@@ -285,47 +287,47 @@ def download_checkpoint():
             headers={"User-Agent": "Mozilla/5.0"},
         )
 
+        downloaded = 0
+
         with urllib.request.urlopen(request, timeout=180) as response:
             total_size = response.headers.get("Content-Length")
             total_size = int(total_size) if total_size else None
 
-            downloaded = 0
-            chunk_size = 1024 * 1024
-
-            progress = st.progress(0)
-            status = st.empty()
-
             with open(temporary_path, "wb") as file:
                 while True:
-                    chunk = response.read(chunk_size)
+                    chunk = response.read(1024 * 1024)
                     if not chunk:
                         break
-
                     file.write(chunk)
                     downloaded += len(chunk)
 
-                    if total_size:
-                        progress.progress(min(downloaded / total_size, 1.0))
-
-                    status.caption(
-                        f"Mengunduh model: {downloaded / (1024 * 1024):.1f} MB"
-                    )
-
-            progress.empty()
-            status.empty()
-
-        if temporary_path.stat().st_size < 1_000_000:
+        if downloaded < 1_000_000:
             raise RuntimeError(
                 "File model yang terunduh terlalu kecil. "
                 "Periksa kembali sumber checkpoint."
             )
 
+        if total_size and downloaded != total_size:
+            raise RuntimeError(
+                "Unduhan model tidak lengkap. Coba muat ulang halaman."
+            )
+
         os.replace(temporary_path, CHECKPOINT_PATH)
 
     except Exception:
-        if temporary_path.exists():
-            temporary_path.unlink()
+        temporary_path.unlink(missing_ok=True)
+
+        # Proses lain mungkin sudah berhasil mengunduh lebih dulu.
+        if CHECKPOINT_PATH.exists() and CHECKPOINT_PATH.stat().st_size > 1_000_000:
+            return
         raise
+
+
+@st.cache_resource(show_spinner=False)
+def ensure_checkpoint():
+    """Dijalankan sekali per proses server; sesi lain menunggu hingga selesai."""
+    download_checkpoint()
+    return str(CHECKPOINT_PATH)
 
 
 @st.cache_resource(show_spinner=False, max_entries=1)
@@ -740,7 +742,7 @@ st.markdown(
 if not CHECKPOINT_PATH.exists():
     with st.spinner("Menyiapkan model MobileSAM untuk pertama kali..."):
         try:
-            download_checkpoint()
+            ensure_checkpoint()
         except Exception as error:
             st.error(f"Gagal mengunduh model: {error}")
             st.info(
