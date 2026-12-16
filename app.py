@@ -1,10 +1,4 @@
-"""Mangrove Monitoring Dashboard - segmentasi tutupan mangrove dengan Segment Anything (SAM).
 
-Jalankan:  streamlit run app.py
-Checkpoint SAM diunduh otomatis ke ./models saat pertama kali dijalankan.
-
-Ganti model cukup dengan mengubah blok konfigurasi MODEL di bawah (vit_b / vit_l / vit_h).
-"""
 
 import hashlib
 import io
@@ -37,7 +31,7 @@ except ImportError:
 # --------------------------------------------------------------------------- #
 # Konfigurasi model: pilih SATU, lainnya biarkan di MODEL_SPECS
 # --------------------------------------------------------------------------- #
-MODEL_TYPE = "vit_b"  # "vit_b" (Streamlit Cloud), "vit_l", atau "vit_h"
+MODEL_TYPE = "vit_l"  # "vit_b" (Streamlit Cloud), "vit_l", atau "vit_h"
 
 # CATATAN: ukuran dan SHA-256 di bawah harus diverifikasi sekali dengan
 #   ls -l <file>   dan   sha256sum <file>
