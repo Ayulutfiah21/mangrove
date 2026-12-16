@@ -53,10 +53,9 @@ UNIT_TO_METER = {
     "mil (mi)": 1609.344,
 }
 
-M_CLICK = "Klik 2 ujung skala bar"
-M_TYPE = "Ketik panjang skala bar (piksel)"
-M_ZOOM = "Dari zoom level peta"
-M_MANUAL = "Input GSD manual"
+M_TYPE = "Skala bar peta"
+M_ZOOM = "Zoom level peta"
+M_MANUAL = "GSD langsung"
 
 
 def stretch(fn):
@@ -150,9 +149,8 @@ st.markdown(
     }
     .stApp .info-card, .stApp .info-card * { color: #1f4a38 !important; }
 
-    /* ---------- Tombol ---------- */
-    .stApp [data-testid^="stBaseButton"],
-    .stApp div.stButton > button,
+    /* ---------- Tombol biasa (latar putih, teks hijau tua) ---------- */
+    .stApp [data-testid^="stBaseButton"]:not([data-testid="stBaseButton-primary"]):not([kind="primary"]),
     .stApp [data-testid="stDownloadButton"] > button {
         background: #ffffff !important;
         border: 1px solid #8fb09e !important;
@@ -160,27 +158,37 @@ st.markdown(
         font-weight: 600 !important;
         min-height: 42px;
     }
-    .stApp [data-testid^="stBaseButton"] *,
-    .stApp div.stButton > button *,
+    .stApp [data-testid^="stBaseButton"]:not([data-testid="stBaseButton-primary"]):not([kind="primary"]) *,
     .stApp [data-testid="stDownloadButton"] > button * {
         color: #164b38 !important;
     }
-    .stApp [data-testid^="stBaseButton"]:hover,
-    .stApp div.stButton > button:hover {
+    .stApp [data-testid^="stBaseButton"]:not([data-testid="stBaseButton-primary"]):not([kind="primary"]):hover:not(:disabled),
+    .stApp [data-testid="stDownloadButton"] > button:hover:not(:disabled) {
         background: #e1efe7 !important;
         border-color: #2f7d5b !important;
     }
-    .stApp [data-testid^="stBaseButton"]:disabled,
-    .stApp div.stButton > button:disabled { opacity: 0.45 !important; }
+    .stApp [data-testid^="stBaseButton"]:disabled { opacity: 0.45 !important; }
 
+    /* ---------- Tombol utama (latar hijau, teks PUTIH) ---------- */
     .stApp [data-testid="stBaseButton-primary"],
-    .stApp div.stButton > button[kind="primary"] {
-        background: #2f7d5b !important;
-        border-color: #2f7d5b !important;
+    .stApp button[kind="primary"] {
+        background: #1f6b4a !important;
+        border: 1px solid #1f6b4a !important;
+        border-radius: 9px !important;
+        font-weight: 700 !important;
+        min-height: 42px;
     }
+    .stApp [data-testid="stBaseButton-primary"],
     .stApp [data-testid="stBaseButton-primary"] *,
-    .stApp div.stButton > button[kind="primary"] * {
+    .stApp button[kind="primary"],
+    .stApp button[kind="primary"] * {
         color: #ffffff !important;
+        -webkit-text-fill-color: #ffffff !important;
+    }
+    .stApp [data-testid="stBaseButton-primary"]:hover:not(:disabled),
+    .stApp button[kind="primary"]:hover:not(:disabled) {
+        background: #164b38 !important;
+        border-color: #164b38 !important;
     }
 
     /* ---------- Input ---------- */
@@ -216,6 +224,27 @@ st.markdown(
     }
 
     /* ---------- Alert, expander, tabel ---------- */
+    .stApp [data-testid="stAlert"],
+    .stApp [data-testid="stAlert"] > div {
+        background: #eaf0ec !important;
+        border-radius: 10px;
+    }
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]),
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) > div {
+        background: #d9f0e2 !important;
+    }
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]),
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) > div {
+        background: #dcebf7 !important;
+    }
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]),
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) > div {
+        background: #fff1c9 !important;
+    }
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentError"]),
+    .stApp [data-testid="stAlert"]:has([data-testid="stAlertContentError"]) > div {
+        background: #fde0e0 !important;
+    }
     .stApp [data-testid="stAlert"] * { color: #1c2b24 !important; }
     .stApp [data-testid="stExpander"] {
         background: #ffffff; border: 1px solid #d5e2da; border-radius: 10px;
@@ -890,8 +919,9 @@ else:
         <div class="info-card">
             GSD = jarak di permukaan bumi (meter) yang diwakili oleh satu piksel.
             Untuk citra PNG/JPG hasil tangkapan layar peta, pilih cara
-            penentuan GSD di bawah. <b>Kalibrasi skala bar</b> paling andal
-            dibanding zoom level.
+            penentuan GSD di bawah lalu isi angkanya secara manual.
+            Buka bagian <b>“Dari mana nilai ini didapat?”</b> untuk panduannya.
+            Cara <b>skala bar</b> paling andal dibanding zoom level.
         </div>
         """,
         unsafe_allow_html=True,
@@ -899,97 +929,56 @@ else:
 
     method = st.radio(
         "Cara menentukan GSD",
-        [M_CLICK, M_TYPE, M_ZOOM, M_MANUAL],
+        [M_TYPE, M_ZOOM, M_MANUAL],
         horizontal=True,
         key="gsd_method",
     )
     gsd_method_label = method
 
-    if method in (M_CLICK, M_TYPE):
-        real_col1, real_col2 = st.columns([2, 1])
+    if method == M_TYPE:
+        real_col1, real_col2, real_col3 = st.columns(3)
         with real_col1:
             real_length = st.number_input(
-                "Panjang sebenarnya yang ditunjukkan skala bar",
+                "Angka pada skala bar",
                 min_value=0.001,
                 value=50.0,
                 step=10.0,
-                help="Contoh: skala bar pada peta menunjukkan 50 m.",
+                help="Contoh: skala bar menunjukkan 50 m, isi 50.",
             )
         with real_col2:
             unit_name = st.selectbox("Satuan", list(UNIT_TO_METER.keys()))
-        real_length_m = real_length * UNIT_TO_METER[unit_name]
-
-        pixel_length = None
-
-        if method == M_CLICK:
-            st.markdown(
-                "Klik **ujung kiri**, lalu **ujung kanan** garis skala bar "
-                "pada citra di bawah (kotak biru)."
-            )
-
-            calib_points = st.session_state.calib_points
-            calib_image = annotate_preview(
-                preview_image,
-                [],
-                [],
-                to_preview_coords(calib_points, scale_x, scale_y),
-            )
-
-            calib_click = streamlit_image_coordinates(
-                calib_image,
-                key=f"calib_{current_hash}",
-            )
-
-            if calib_click is not None:
-                cx, cy, cid = parse_click(
-                    calib_click,
-                    (image_width, image_height),
-                    (preview_width, preview_height),
-                )
-                if cid != st.session_state.last_calib_id:
-                    st.session_state.last_calib_id = cid
-                    if len(calib_points) >= 2:
-                        st.session_state.calib_points = []
-                    st.session_state.calib_points.append([cx, cy])
-                    st.rerun()
-
-            if len(calib_points) == 2:
-                pixel_length = math.dist(calib_points[0], calib_points[1])
-                st.caption(
-                    f"Panjang skala bar pada citra: {pixel_length:.1f} piksel"
-                )
-            else:
-                st.caption(
-                    f"Titik kalibrasi: {len(calib_points)}/2. "
-                    "Klik lagi setelah 2 titik untuk mengulang."
-                )
-
-            if st.button(
-                "↩️ Ulangi Kalibrasi",
-                disabled=len(calib_points) == 0,
-                **BTN,
-            ):
-                st.session_state.calib_points = []
-                st.rerun()
-
-            st.caption(
-                "Catatan: klik dilakukan pada pratinjau "
-                f"({preview_width}px). Ketelitian ±1–2 piksel pada skala bar "
-                "yang pendek bisa menggeser GSD; gunakan skala bar terpanjang "
-                "yang tersedia."
-            )
-
-        else:
+        with real_col3:
             pixel_length = st.number_input(
-                "Panjang skala bar pada citra (piksel)",
+                "Panjang garis skala bar pada citra (piksel)",
                 min_value=1.0,
                 value=100.0,
                 step=1.0,
-                help="Ukur dengan alat ukur piksel (mis. Paint, GIMP, atau Photoshop).",
             )
 
-        if pixel_length:
-            gsd = real_length_m / pixel_length
+        gsd = real_length * UNIT_TO_METER[unit_name] / pixel_length
+
+        with st.expander("📍 Dari mana nilai ini didapat?"):
+            st.markdown(
+                """
+                **Angka dan satuan skala bar**
+                Lihat pojok kiri bawah (atau kanan bawah) peta pada screenshot.
+                Di sana ada garis pendek dengan teks, misalnya **50 m**
+                (Google Maps/Earth, QGIS, ArcGIS, dan peta web lain punya
+                skala bar serupa).
+
+                **Panjang garis skala bar dalam piksel**
+                Ukur garis itu pada file yang Anda unggah ke aplikasi ini,
+                dengan ukuran aslinya (jangan di-resize atau di-crop-resize):
+                1. Buka gambar di Paint (Windows), GIMP, ImageJ, atau Photopea.
+                2. Arahkan kursor ke ujung kiri garis dan catat koordinat X
+                   (di Paint tampil di bilah status bawah).
+                3. Lakukan hal yang sama di ujung kanan garis.
+                4. Panjang piksel = X kanan − X kiri.
+
+                Gunakan skala bar yang paling panjang agar kesalahan ukur
+                1–2 piksel tidak terlalu berpengaruh.
+                """
+            )
 
     elif method == M_ZOOM:
         zoom_col1, zoom_col2, zoom_col3 = st.columns(3)
@@ -1025,6 +1014,19 @@ else:
             / dpr
         )
 
+        with st.expander("📍 Dari mana nilai ini didapat?"):
+            st.markdown(
+                """
+                - **Zoom level dan lintang:** pada Google Maps, lihat URL
+                  di browser, bagian `@lintang,bujur,17z` (angka sebelum `z`
+                  adalah zoom). Pada OpenStreetMap, lihat `#map=17/lintang/bujur`.
+                  Lintang lokasi mangrove juga bisa dibaca dari URL itu
+                  (selatan bernilai negatif).
+                - **Faktor skala layar (DPR):** 1.0 untuk layar biasa,
+                  2.0 untuk laptop/HP retina. Jika ragu, gunakan cara skala bar.
+                """
+            )
+
         st.caption(
             "Rumus Web Mercator (ubin 256 px): GSD = 156543,03 × cos(lintang) "
             "÷ 2^zoom ÷ DPR. Berlaku jika screenshot tidak di-resize/crop-resize. "
@@ -1041,6 +1043,18 @@ else:
             format="%.4f",
             help="Mis. Sentinel-2 band 10 m → 10.",
         )
+
+        with st.expander("📍 Dari mana nilai ini didapat?"):
+            st.markdown(
+                """
+                - **Citra satelit:** lihat spesifikasi produknya
+                  (Sentinel-2 band RGB = 10 m, Landsat 8/9 = 30 m).
+                - **Citra drone:** lihat laporan pemrosesan
+                  (Pix4D, Agisoft, atau WebODM menampilkan nilai *GSD*).
+                - **Data dari QGIS:** Layer Properties → Information →
+                  *Pixel Size*, lalu pastikan satuannya meter.
+                """
+            )
 
 if gsd is not None:
     footprint_w = image_width * gsd
