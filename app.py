@@ -31,7 +31,7 @@ except ImportError:
 # --------------------------------------------------------------------------- #
 # Konfigurasi model: pilih SATU, lainnya biarkan di MODEL_SPECS
 # --------------------------------------------------------------------------- #
-MODEL_TYPE = "vit_l"  # "vit_b" (Streamlit Cloud), "vit_l", atau "vit_h"
+MODEL_TYPE = "vit_b"  # "vit_b" (Streamlit Cloud), "vit_l", atau "vit_h"
 
 # CATATAN: ukuran dan SHA-256 di bawah harus diverifikasi sekali dengan
 #   ls -l <file>   dan   sha256sum <file>
