@@ -54,7 +54,8 @@ UNIT_TO_METER = {
     "mil (mi)": 1609.344,
 }
 
-M_TYPE = "Skala bar peta"
+M_CLICK = "Klik skala bar di gambar (termudah)"
+M_TYPE = "Skala bar peta (ketik piksel)"
 M_ZOOM = "Zoom level peta"
 M_MANUAL = "GSD langsung"
 
@@ -921,9 +922,9 @@ else:
         <div class="info-card">
             GSD = jarak di permukaan bumi (meter) yang diwakili oleh satu piksel.
             Untuk citra PNG/JPG hasil tangkapan layar peta, pilih cara
-            penentuan GSD di bawah lalu isi angkanya secara manual.
-            Buka bagian <b>“Dari mana nilai ini didapat?”</b> untuk panduannya.
-            Cara <b>skala bar</b> paling andal dibanding zoom level.
+            penentuan GSD di bawah. Cara termudah: lihat skala bar pada
+            gambar, ketik angkanya, lalu <b>klik kedua ujung garis skala bar</b>
+            langsung di gambar. Tidak perlu aplikasi lain.
         </div>
         """,
         unsafe_allow_html=True,
@@ -931,13 +932,87 @@ else:
 
     method = st.radio(
         "Cara menentukan GSD",
-        [M_TYPE, M_ZOOM, M_MANUAL],
+        [M_CLICK, M_TYPE, M_ZOOM, M_MANUAL],
         horizontal=True,
         key="gsd_method",
     )
     gsd_method_label = method
 
-    if method == M_TYPE:
+    if method == M_CLICK:
+        real_col1, real_col2 = st.columns([2, 1])
+        with real_col1:
+            real_length = st.number_input(
+                "Angka yang tertulis di skala bar pada gambar",
+                min_value=0.001,
+                value=50.0,
+                step=10.0,
+                help="Contoh: skala bar bertuliskan 50 m, isi 50.",
+            )
+        with real_col2:
+            unit_name = st.selectbox("Satuan", list(UNIT_TO_METER.keys()))
+        real_length_m = real_length * UNIT_TO_METER[unit_name]
+
+        st.markdown(
+            "Cari skala bar pada gambar (biasanya di pojok kiri/kanan bawah), "
+            "lalu klik **ujung kiri** dan **ujung kanan** garisnya "
+            "(ditandai kotak biru)."
+        )
+
+        calib_preview = create_preview(original_image, 1400)
+        calib_w, calib_h = calib_preview.size
+        calib_sx = image_width / calib_w
+        calib_sy = image_height / calib_h
+
+        calib_points = st.session_state.calib_points
+        calib_image = annotate_preview(
+            calib_preview,
+            [],
+            [],
+            to_preview_coords(calib_points, calib_sx, calib_sy),
+        )
+
+        calib_click = streamlit_image_coordinates(
+            calib_image,
+            key=f"calib_{current_hash}",
+        )
+
+        if calib_click is not None:
+            cx, cy, cid = parse_click(
+                calib_click,
+                (image_width, image_height),
+                (calib_w, calib_h),
+            )
+            if cid != st.session_state.last_calib_id:
+                st.session_state.last_calib_id = cid
+                if len(calib_points) >= 2:
+                    st.session_state.calib_points = []
+                st.session_state.calib_points.append([cx, cy])
+                st.rerun()
+
+        if len(calib_points) == 2:
+            pixel_length = math.dist(calib_points[0], calib_points[1])
+            gsd = real_length_m / pixel_length if pixel_length > 0 else None
+            st.caption(f"Panjang skala bar pada gambar: {pixel_length:.1f} piksel")
+        else:
+            st.caption(
+                f"Titik kalibrasi: {len(calib_points)}/2. "
+                "Klik lagi setelah 2 titik untuk mengulang."
+            )
+
+        if st.button(
+            "↩️ Ulangi Kalibrasi",
+            disabled=len(calib_points) == 0,
+            **BTN,
+        ):
+            st.session_state.calib_points = []
+            st.rerun()
+
+        st.caption(
+            "Tips: klik tepat di ujung garis skala bar. Skala bar yang lebih "
+            "panjang memberi GSD yang lebih teliti."
+        )
+
+    elif method == M_TYPE:
         real_col1, real_col2, real_col3 = st.columns(3)
         with real_col1:
             real_length = st.number_input(
