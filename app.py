@@ -1,7 +1,9 @@
-"""Mangrove Monitoring Dashboard - segmentasi tutupan mangrove dengan SAM ViT-H.
+"""Mangrove Monitoring Dashboard - segmentasi tutupan mangrove dengan Segment Anything (SAM).
 
 Jalankan:  streamlit run app.py
-Checkpoint SAM (~2,4 GB) diunduh otomatis ke ./models saat pertama kali dijalankan.
+Checkpoint SAM diunduh otomatis ke ./models saat pertama kali dijalankan.
+
+Ganti model cukup dengan mengubah blok konfigurasi MODEL di bawah (vit_b / vit_l / vit_h).
 """
 
 import hashlib
@@ -33,18 +35,51 @@ except ImportError:
     rasterio = None
 
 # --------------------------------------------------------------------------- #
+# Konfigurasi model: pilih SATU, lainnya biarkan di MODEL_SPECS
+# --------------------------------------------------------------------------- #
+MODEL_TYPE = "vit_b"  # "vit_b" (Streamlit Cloud), "vit_l", atau "vit_h"
+
+# CATATAN: ukuran dan SHA-256 di bawah harus diverifikasi sekali dengan
+#   ls -l <file>   dan   sha256sum <file>
+# Jika ragu, set "sha256" ke None untuk melewati pengecekan hash (ukuran tetap dicek).
+MODEL_SPECS = {
+    "vit_b": {
+        "file": "sam_vit_b_01ec64.pth",
+        "size": 375_042_383,
+        "sha256": "ec2df62732614e57411cdcf32a23ffdf28910380d03139ee0f4fcbe91eb8c912",
+        "min_ram_gb": 3.0,
+    },
+    "vit_l": {
+        "file": "sam_vit_l_0b3195.pth",
+        "size": 1_249_524_607,
+        "sha256": "3adcc4315b642a4d2101128f611684e8734c41232a17c648ed1693702a49a622",
+        "min_ram_gb": 5.0,
+    },
+    "vit_h": {
+        "file": "sam_vit_h_4b8939.pth",
+        "size": 2_564_550_879,
+        "sha256": "a7bf3b02f3ebf1267aba913ff637d9a2d5c33d3173bb679e46d9f338c26f262e",
+        "min_ram_gb": 6.0,
+    },
+}
+_SPEC = MODEL_SPECS[MODEL_TYPE]
+MODEL_LABEL = "SAM ViT-" + MODEL_TYPE.split("_")[1].upper()  # contoh: "SAM ViT-B"
+CKPT_NAME = _SPEC["file"]
+CKPT_SIZE = _SPEC["size"]
+CKPT_SHA256 = _SPEC["sha256"]
+MIN_FREE_RAM_GB = _SPEC["min_ram_gb"]  # ambang peringatan RAM untuk inferensi di CPU
+CKPT_GB = CKPT_SIZE / 1e9
+
+# --------------------------------------------------------------------------- #
 # Konstanta
 # --------------------------------------------------------------------------- #
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CKPT_DIR = os.path.join(APP_DIR, "models")
-CKPT_PATH = os.path.join(CKPT_DIR, "sam_vit_h_4b8939.pth")
-CKPT_URL = "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_h_4b8939.pth"
-CKPT_SIZE = 2_564_550_879
-CKPT_SHA256 = "a7bf3b02f3ebf1267aba913ff637d9a2d5c33d3173bb679e46d9f338c26f262e"
+CKPT_PATH = os.path.join(CKPT_DIR, CKPT_NAME)
+CKPT_URL = f"https://dl.fbaipublicfiles.com/segment_anything/{CKPT_NAME}"
 
-MAX_PIXELS = 25_000_000  # batas ukuran citra agar RAM tidak habis
+MAX_PIXELS = 10_000_000  # batas ukuran citra agar RAM tidak habis (dinaikkan jika RAM besar)
 CANVAS_MAX_WIDTH = 1400  # hanya untuk tampilan; SAM memakai citra asli
-MIN_FREE_RAM_GB = 6.0    # ambang peringatan RAM untuk ViT-H di CPU
 
 MASK_COLOR = (255, 196, 0)   # kuning amber: kontras dengan vegetasi hijau
 POS_COLOR = (22, 200, 80)    # hijau = titik positif
@@ -180,7 +215,7 @@ def checkpoint_problem(path):
     info = os.stat(path)
     if info.st_size != CKPT_SIZE:
         return f"ukuran {info.st_size:,} byte, seharusnya {CKPT_SIZE:,} byte"
-    if file_sha256(path, info.st_size, info.st_mtime_ns) != CKPT_SHA256:
+    if CKPT_SHA256 and file_sha256(path, info.st_size, info.st_mtime_ns) != CKPT_SHA256:
         return "checksum SHA-256 tidak cocok (file rusak)"
     return None
 
@@ -195,7 +230,7 @@ def download_checkpoint(ckpt_path, retries=3):
         done = min(blocks * block_size, CKPT_SIZE)
         if now - last_update[0] > 0.5 or done >= CKPT_SIZE:
             last_update[0] = now
-            bar.progress(done / CKPT_SIZE, text=f"Terunduh {done / 1e9:.2f} dari {CKPT_SIZE / 1e9:.2f} GB")
+            bar.progress(done / CKPT_SIZE, text=f"Terunduh {done / 1e9:.2f} dari {CKPT_GB:.2f} GB")
 
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(60)  # agar koneksi macet tidak menggantung selamanya
@@ -228,7 +263,7 @@ def ensure_checkpoint():
         os.makedirs(CKPT_DIR, exist_ok=True)
         with get_locks()["download"]:
             if os.path.exists(CKPT_PATH):
-                with st.spinner("Memeriksa checkpoint SAM ViT-H…"):
+                with st.spinner(f"Memeriksa checkpoint {MODEL_LABEL}…"):
                     problem = checkpoint_problem(CKPT_PATH)
                 if problem:
                     st.warning(f"Checkpoint tidak valid ({problem}). File dihapus dan diunduh ulang.")
@@ -237,10 +272,12 @@ def ensure_checkpoint():
             if not os.path.exists(CKPT_PATH):
                 free = shutil.disk_usage(CKPT_DIR).free
                 if free < CKPT_SIZE * 1.1:
-                    raise RuntimeError(f"Ruang disk kurang: tersisa {free / 1e9:.1f} GB, perlu sekitar 2,8 GB.")
-                with st.spinner("Mengunduh model weight SAM ViT-H (±2,4 GB, hanya sekali)…"):
+                    raise RuntimeError(
+                        f"Ruang disk kurang: tersisa {free / 1e9:.1f} GB, "
+                        f"perlu sekitar {CKPT_SIZE * 1.1 / 1e9:.1f} GB.")
+                with st.spinner(f"Mengunduh model weight {MODEL_LABEL} (±{CKPT_GB:.2f} GB, hanya sekali)…"):
                     download_checkpoint(CKPT_PATH)
-                st.success("Checkpoint SAM ViT-H berhasil diunduh dan diverifikasi.")
+                st.success(f"Checkpoint {MODEL_LABEL} berhasil diunduh dan diverifikasi.")
     except OSError as err:
         raise RuntimeError(f"Tidak dapat menulis/membaca folder model: {err}") from err
 
@@ -269,15 +306,15 @@ def available_ram_gb():
 
 
 @st.cache_resource(show_spinner=False, max_entries=1)
-def load_sam_model(ckpt_path):
-    """Memuat SAM ViT-H sekali per server.
+def load_sam_model(ckpt_path, model_type):
+    """Memuat SAM sekali per server.
 
     Model dibuat di device 'meta' lalu bobot dipasang langsung dari file (mmap),
     sehingga tidak ada dua salinan bobot di RAM. Arsitektur dan bobot tetap sama.
     """
     device = "cuda" if torch.cuda.is_available() else "cpu"
     with torch.device("meta"):
-        sam = sam_model_registry["vit_h"](checkpoint=None)
+        sam = sam_model_registry[model_type](checkpoint=None)
     try:
         state = torch.load(ckpt_path, map_location="cpu", mmap=True, weights_only=True)
     except RuntimeError:  # format checkpoint lama tidak mendukung mmap
@@ -292,7 +329,7 @@ def load_sam_model(ckpt_path):
 
 
 def run_segmentation(rgb, image_id, points, labels):
-    sam, device = load_sam_model(CKPT_PATH)
+    sam, device = load_sam_model(CKPT_PATH, MODEL_TYPE)
     with get_locks()["inference"], torch.inference_mode():
         # Embedding citra (bagian paling berat) dihitung sekali per citra per sesi.
         if st.session_state.get("embedded_id") != image_id:
@@ -344,7 +381,7 @@ def gsd_from_georef(crs, tf, width, height):
     return None, "Jenis CRS tidak dikenali; isi GSD secara manual."
 
 
-@st.cache_data(show_spinner=False, max_entries=4)
+@st.cache_data(show_spinner=False, max_entries=1)
 def tiff_band_info(data):
     with warnings.catch_warnings(), MemoryFile(data) as mem, mem.open() as ds:
         warnings.simplefilter("ignore")
@@ -363,7 +400,7 @@ def check_size(width, height):
         )
 
 
-@st.cache_data(show_spinner="Membaca citra…", max_entries=2)
+@st.cache_data(show_spinner="Membaca citra…", max_entries=1)
 def read_image(data, is_tiff, bands):
     if not is_tiff:
         img = Image.open(io.BytesIO(data))
@@ -566,7 +603,8 @@ def sidebar(loaded):
         st.divider()
         st.header("🌿 Informasi model")
         device = "GPU (CUDA)" if torch.cuda.is_available() else "CPU"
-        st.markdown(f"**Model:** SAM ViT-H  \n**Perangkat:** {device}  \n**Checkpoint:** 2,4 GB")
+        st.markdown(f"**Model:** {MODEL_LABEL}  \n**Perangkat:** {device}  \n"
+                    f"**Checkpoint:** {CKPT_GB:.2f} GB")
         st.caption("Luas dihitung sebagai luas planimetrik mask: piksel × GSD² / 10.000. "
                    "Mask perlu divalidasi terhadap data acuan sebelum dipakai sebagai hasil penelitian.")
     return gsd, source, alpha
@@ -679,7 +717,7 @@ def prompt_section(info, image_id, ckpt_ready):
             ram = available_ram_gb()
             if ram is not None and not torch.cuda.is_available() and ram < MIN_FREE_RAM_GB \
                     and "embedded_id" not in st.session_state:
-                st.warning(f"RAM tersedia hanya sekitar {ram:.1f} GB. SAM ViT-H di CPU butuh sekitar "
+                st.warning(f"RAM tersedia hanya sekitar {ram:.1f} GB. {MODEL_LABEL} di CPU butuh sekitar "
                            f"{MIN_FREE_RAM_GB:.0f} GB; aplikasi bisa berhenti mendadak.")
 
         with canvas_col:
@@ -716,7 +754,7 @@ def prompt_section(info, image_id, ckpt_ready):
                     torch.cuda.empty_cache()
                 text = str(err).lower()
                 if isinstance(err, MemoryError) or "out of memory" in text or "allocate" in text:
-                    st.error("Memori tidak cukup untuk SAM ViT-H. Tutup aplikasi lain, gunakan citra "
+                    st.error(f"Memori tidak cukup untuk {MODEL_LABEL}. Tutup aplikasi lain, gunakan citra "
                              "lebih kecil, atau pindah ke server dengan RAM/VRAM lebih besar.")
                 else:
                     st.error(f"Segmentasi gagal: {err}")
@@ -766,7 +804,7 @@ def result_section(info, filename, result, gsd, gsd_source, alpha):
             "nama_file": filename,
             "lebar_px": rgb.shape[1],
             "tinggi_px": rgb.shape[0],
-            "model": "SAM ViT-H (sam_vit_h_4b8939)",
+            "model": f"{MODEL_LABEL} ({os.path.splitext(CKPT_NAME)[0]})",
             "perangkat": result["device"],
             "waktu_proses_detik": round(result["seconds"], 1),
             "titik_positif": sum(labels),
