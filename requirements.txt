@@ -1,11 +1,11 @@
-
-streamlit
+streamlit>=1.40
+streamlit-image-coordinates
 numpy
 pandas
-Pillow
+pillow
+rasterio
 torch
 torchvision
-timm==0.9.12
-rasterio
-streamlit-image-coordinates
+timm
+opencv-python-headless
 git+https://github.com/ChaoningZhang/MobileSAM.git
