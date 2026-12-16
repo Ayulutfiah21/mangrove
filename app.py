@@ -1,9 +1,8 @@
-
 import os
 import io
-import csv
-import time
+import math
 import hashlib
+import inspect
 import urllib.request
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import pandas as pd
 import streamlit as st
 import torch
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from mobile_sam import SamPredictor, sam_model_registry
 from streamlit_image_coordinates import streamlit_image_coordinates
 
@@ -41,86 +40,194 @@ APP_DIR = Path(__file__).resolve().parent
 MODEL_DIR = APP_DIR / "models"
 CHECKPOINT_PATH = MODEL_DIR / CHECKPOINT_NAME
 
-MAX_PREVIEW_WIDTH = 900
+MAX_PREVIEW_WIDTH = 900     # lebar gambar untuk klik prompt/kalibrasi
+MAX_RESULT_WIDTH = 1400     # lebar gambar untuk menampilkan hasil
+
+GREEN = (35, 190, 105)
+AMBER = (255, 170, 0)
+
+UNIT_TO_METER = {
+    "meter (m)": 1.0,
+    "kilometer (km)": 1000.0,
+    "feet (ft)": 0.3048,
+    "mil (mi)": 1609.344,
+}
+
+M_CLICK = "Klik 2 ujung skala bar"
+M_TYPE = "Ketik panjang skala bar (piksel)"
+M_ZOOM = "Dari zoom level peta"
+M_MANUAL = "Input GSD manual"
+
+
+def stretch(fn):
+    """Kompatibel dengan Streamlit lama (use_container_width) dan baru (width='stretch')."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {"use_container_width": True}
+    if "use_container_width" in params:
+        return {"use_container_width": True}
+    return {"width": "stretch"}
+
+
+BTN = stretch(st.button)
+IMG = stretch(st.image)
 
 
 # =========================================================
-# TAMPILAN
+# TAMPILAN (kontras tinggi, tema terang dipaksa)
 # =========================================================
 
 st.markdown(
     """
     <style>
-    .stApp {
-        background-color: #f5f8f6;
-    }
+    :root { color-scheme: light; }
 
+    /* ---------- Latar ---------- */
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"] {
+        background-color: #f5f8f6 !important;
+        color: #1c2b24 !important;
+    }
     [data-testid="stHeader"] {
-        background-color: rgba(245, 248, 246, 0.95);
+        background-color: rgba(245, 248, 246, 0.95) !important;
+    }
+    [data-testid="stSidebar"],
+    [data-testid="stSidebar"] > div:first-child {
+        background-color: #e6efe9 !important;
     }
 
-    .main-title {
-        font-size: 30px;
-        font-weight: 750;
-        color: #164b38;
-        margin-bottom: 2px;
+    /* ---------- Teks umum ---------- */
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6,
+    .stApp p, .stApp li, .stApp label, .stApp legend,
+    .stApp [data-testid="stMarkdownContainer"],
+    .stApp [data-testid="stWidgetLabel"],
+    .stApp [data-testid="stWidgetLabel"] *,
+    .stApp [data-testid="stMetricLabel"] *,
+    .stApp [data-testid="stMetricValue"] *,
+    .stApp [data-testid="stRadio"] *,
+    .stApp [data-testid="stCheckbox"] *,
+    .stApp [data-testid="stSlider"] * {
+        color: #1c2b24 !important;
+    }
+    .stApp [data-testid="stCaptionContainer"],
+    .stApp [data-testid="stCaptionContainer"] * {
+        color: #4a5c53 !important;
+    }
+    .stApp code {
+        background: #dfeae3 !important;
+        color: #164b38 !important;
+    }
+    .stApp hr { border-color: #cfdcd4 !important; }
+
+    /* ---------- Kartu & judul kustom ---------- */
+    .stApp .main-title {
+        font-size: 30px; font-weight: 750;
+        color: #164b38 !important; margin-bottom: 2px;
+    }
+    .stApp .subtitle {
+        color: #4a5c53 !important; font-size: 14px; margin-bottom: 22px;
+    }
+    .stApp .section-title {
+        color: #164b38 !important; font-size: 19px; font-weight: 700;
+        margin-top: 10px; margin-bottom: 8px;
+    }
+    .stApp .metric-card {
+        background: #ffffff; border: 1px solid #d5e2da;
+        border-radius: 13px; padding: 17px; min-height: 100px;
+    }
+    .stApp .metric-label {
+        color: #4a5c53 !important; font-size: 13px; margin-bottom: 7px;
+    }
+    .stApp .metric-value {
+        color: #164b38 !important; font-size: 25px; font-weight: 750;
+    }
+    .stApp .info-card {
+        background: #e1efe7; border-left: 4px solid #2f7d5b;
+        border-radius: 8px; padding: 12px 15px;
+        font-size: 13px; margin-bottom: 15px;
+    }
+    .stApp .info-card, .stApp .info-card * { color: #1f4a38 !important; }
+
+    /* ---------- Tombol ---------- */
+    .stApp [data-testid^="stBaseButton"],
+    .stApp div.stButton > button,
+    .stApp [data-testid="stDownloadButton"] > button {
+        background: #ffffff !important;
+        border: 1px solid #8fb09e !important;
+        border-radius: 9px !important;
+        font-weight: 600 !important;
+        min-height: 42px;
+    }
+    .stApp [data-testid^="stBaseButton"] *,
+    .stApp div.stButton > button *,
+    .stApp [data-testid="stDownloadButton"] > button * {
+        color: #164b38 !important;
+    }
+    .stApp [data-testid^="stBaseButton"]:hover,
+    .stApp div.stButton > button:hover {
+        background: #e1efe7 !important;
+        border-color: #2f7d5b !important;
+    }
+    .stApp [data-testid^="stBaseButton"]:disabled,
+    .stApp div.stButton > button:disabled { opacity: 0.45 !important; }
+
+    .stApp [data-testid="stBaseButton-primary"],
+    .stApp div.stButton > button[kind="primary"] {
+        background: #2f7d5b !important;
+        border-color: #2f7d5b !important;
+    }
+    .stApp [data-testid="stBaseButton-primary"] *,
+    .stApp div.stButton > button[kind="primary"] * {
+        color: #ffffff !important;
     }
 
-    .subtitle {
-        color: #64756d;
-        font-size: 14px;
-        margin-bottom: 22px;
+    /* ---------- Input ---------- */
+    .stApp input, .stApp textarea {
+        color: #1c2b24 !important;
+        -webkit-text-fill-color: #1c2b24 !important;
+        background: #ffffff !important;
+    }
+    .stApp [data-baseweb="input"],
+    .stApp [data-baseweb="base-input"],
+    .stApp [data-baseweb="select"] > div {
+        background: #ffffff !important;
+        border-color: #a9c3b4 !important;
+    }
+    .stApp [data-baseweb="select"] * { color: #1c2b24 !important; }
+    [data-baseweb="popover"], [data-baseweb="popover"] ul,
+    [data-baseweb="menu"] { background: #ffffff !important; }
+    [data-baseweb="popover"] *, [data-baseweb="menu"] * {
+        color: #1c2b24 !important;
     }
 
-    .section-title {
-        color: #164b38;
-        font-size: 19px;
-        font-weight: 700;
-        margin-top: 10px;
-        margin-bottom: 8px;
-    }
-
-    .metric-card {
-        background: white;
-        border: 1px solid #e3ebe6;
-        border-radius: 13px;
-        padding: 17px;
-        min-height: 100px;
-    }
-
-    .metric-label {
-        color: #718078;
-        font-size: 13px;
-        margin-bottom: 7px;
-    }
-
-    .metric-value {
-        color: #164b38;
-        font-size: 25px;
-        font-weight: 750;
-    }
-
-    .info-card {
-        background: #eaf3ee;
-        border-left: 4px solid #398363;
-        border-radius: 8px;
-        padding: 12px 15px;
-        color: #315b47;
-        font-size: 13px;
-        margin-bottom: 15px;
-    }
-
-    div.stButton > button {
-        border-radius: 9px;
-        font-weight: 600;
-        min-height: 40px;
-    }
-
-    div[data-testid="stFileUploader"] {
-        background: white;
+    /* ---------- Uploader ---------- */
+    .stApp [data-testid="stFileUploaderDropzone"] {
+        background: #ffffff !important;
+        border: 1.5px dashed #7fa591 !important;
         border-radius: 12px;
     }
+    .stApp [data-testid="stFileUploaderDropzone"] *,
+    .stApp [data-testid="stFileUploaderFile"] * { color: #1c2b24 !important; }
+    .stApp [data-testid="stFileUploaderDropzone"] button {
+        background: #ffffff !important;
+        border: 1px solid #8fb09e !important;
+    }
 
+    /* ---------- Alert, expander, tabel ---------- */
+    .stApp [data-testid="stAlert"] * { color: #1c2b24 !important; }
+    .stApp [data-testid="stExpander"] {
+        background: #ffffff; border: 1px solid #d5e2da; border-radius: 10px;
+    }
+    .stApp [data-testid="stExpander"] summary *,
+    .stApp [data-testid="stExpander"] * { color: #1c2b24 !important; }
+    .stApp table { background: #ffffff !important; }
+    .stApp th, .stApp td {
+        color: #1c2b24 !important;
+        border-color: #d5e2da !important;
+    }
+    .stApp th { background: #e1efe7 !important; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -139,7 +246,6 @@ def download_checkpoint():
     if CHECKPOINT_PATH.exists():
         if CHECKPOINT_PATH.stat().st_size > 1_000_000:
             return
-
         CHECKPOINT_PATH.unlink()
 
     temporary_path = MODEL_DIR / f"{CHECKPOINT_NAME}.part"
@@ -163,7 +269,6 @@ def download_checkpoint():
             with open(temporary_path, "wb") as file:
                 while True:
                     chunk = response.read(chunk_size)
-
                     if not chunk:
                         break
 
@@ -171,12 +276,10 @@ def download_checkpoint():
                     downloaded += len(chunk)
 
                     if total_size:
-                        percent = min(downloaded / total_size, 1.0)
-                        progress.progress(percent)
+                        progress.progress(min(downloaded / total_size, 1.0))
 
                     status.caption(
-                        f"Mengunduh model: "
-                        f"{downloaded / (1024 * 1024):.1f} MB"
+                        f"Mengunduh model: {downloaded / (1024 * 1024):.1f} MB"
                     )
 
             progress.empty()
@@ -193,22 +296,14 @@ def download_checkpoint():
     except Exception:
         if temporary_path.exists():
             temporary_path.unlink()
-
         raise
 
-
-# =========================================================
-# MEMUAT MODEL
-# =========================================================
 
 @st.cache_resource(show_spinner=False, max_entries=1)
 def load_sam_model(checkpoint_path, model_type):
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    model = sam_model_registry[model_type](
-        checkpoint=checkpoint_path
-    )
-
+    model = sam_model_registry[model_type](checkpoint=checkpoint_path)
     model.to(device=device)
     model.eval()
 
@@ -219,206 +314,231 @@ def load_sam_model(checkpoint_path, model_type):
 # MEMBACA CITRA
 # =========================================================
 
-def image_to_rgb(uploaded_file):
-    """
-    Membaca PNG/JPG/JPEG dan GeoTIFF.
-    Mengembalikan citra RGB dan GSD jika tersedia.
-    """
+def _stretch_band(band, nodata=None):
+    """Normalisasi persentil 2-98 ke 0-255."""
+    valid = np.isfinite(band)
+    if nodata is not None:
+        valid &= band != nodata
 
-    file_bytes = uploaded_file.getvalue()
-    filename = uploaded_file.name.lower()
+    if not np.any(valid):
+        return np.zeros(band.shape, dtype=np.uint8)
+
+    values = band[valid]
+    if values.size > 2_000_000:
+        values = values[:: max(1, values.size // 2_000_000)]
+
+    low, high = np.percentile(values, [2, 98])
+    if high <= low:
+        high = low + 1
+
+    scaled = np.clip((band - low) / (high - low), 0, 1)
+    scaled[~valid] = 0
+    return (scaled * 255).astype(np.uint8)
+
+
+def _read_geotiff(file_bytes, band_order):
+    import rasterio
+    from rasterio.io import MemoryFile
+
+    with MemoryFile(file_bytes) as memory_file:
+        with memory_file.open() as dataset:
+            count = dataset.count
+            nodata = dataset.nodata
+            dtype = dataset.dtypes[0]
+
+            if count >= 3:
+                if max(band_order) > count:
+                    raise RuntimeError(
+                        f"GeoTIFF hanya punya {count} band, "
+                        f"tetapi band {max(band_order)} diminta."
+                    )
+                bands = dataset.read(list(band_order))
+            elif count == 2:
+                first, second = dataset.read(1), dataset.read(2)
+                bands = np.stack([first, second, first], axis=0)
+            else:
+                first = dataset.read(1)
+                bands = np.stack([first, first, first], axis=0)
+
+            transform = dataset.transform
+            crs = dataset.crs
+            bounds = dataset.bounds
+
+    # --- GSD dalam METER ---
+    gsd_x = gsd_y = None
+    pixel_x, pixel_y = abs(transform.a), abs(transform.e)
+
+    if crs is not None and pixel_x > 0 and pixel_y > 0:
+        if crs.is_geographic:
+            # Ukuran piksel dalam derajat -> meter
+            lat = (bounds.top + bounds.bottom) / 2
+            gsd_x = pixel_x * 111_320 * math.cos(math.radians(lat))
+            gsd_y = pixel_y * 110_574
+        else:
+            factor = 1.0
+            try:
+                factor = float(crs.linear_units_factor[1])
+            except Exception:
+                pass
+            gsd_x, gsd_y = pixel_x * factor, pixel_y * factor
+
+    # --- Konversi ke RGB 8-bit ---
+    if dtype == "uint8":
+        rgb = np.moveaxis(bands, 0, -1).astype(np.uint8)
+    else:
+        bands = bands.astype(np.float32)
+        rgb = np.stack(
+            [_stretch_band(bands[i], nodata) for i in range(3)],
+            axis=-1,
+        )
+
+    geo = {
+        "transform": tuple(transform)[:6],
+        "crs_wkt": crs.to_wkt() if crs is not None else None,
+    }
 
     gsd = None
-    crs_name = None
+    if gsd_x and gsd_y:
+        gsd = math.sqrt(gsd_x * gsd_y)
 
-    if filename.endswith((".tif", ".tiff")):
+    return Image.fromarray(rgb), gsd, (str(crs) if crs else None), geo
+
+
+@st.cache_data(show_spinner="Membaca citra...", max_entries=2)
+def load_image(_file_bytes, file_hash, filename, band_order):
+    """
+    Membaca PNG/JPG/JPEG dan GeoTIFF.
+    Mengembalikan (citra RGB, GSD meter/piksel jika ada, nama CRS, info georeferensi).
+    """
+    name = filename.lower()
+
+    if name.endswith((".tif", ".tiff")):
         try:
-            import rasterio
-
-            with rasterio.io.MemoryFile(file_bytes) as memory_file:
-                with memory_file.open() as dataset:
-
-                    band_count = dataset.count
-
-                    if band_count >= 3:
-                        bands = dataset.read([1, 2, 3])
-                    elif band_count == 2:
-                        first = dataset.read(1)
-                        second = dataset.read(2)
-                        bands = np.stack(
-                            [first, second, first],
-                            axis=0,
-                        )
-                    else:
-                        first = dataset.read(1)
-                        bands = np.stack(
-                            [first, first, first],
-                            axis=0,
-                        )
-
-                    transform = dataset.transform
-
-                    pixel_x = abs(transform.a)
-                    pixel_y = abs(transform.e)
-
-                    if pixel_x > 0 and pixel_y > 0:
-                        gsd = (pixel_x + pixel_y) / 2
-
-                    if dataset.crs:
-                        crs_name = str(dataset.crs)
-
-            bands = np.moveaxis(bands, 0, -1).astype(np.float32)
-
-            rgb = np.zeros_like(bands, dtype=np.uint8)
-
-            for channel in range(3):
-                band = bands[:, :, channel]
-                valid = np.isfinite(band)
-
-                if not np.any(valid):
-                    continue
-
-                low, high = np.percentile(
-                    band[valid],
-                    [2, 98],
-                )
-
-                if high <= low:
-                    high = low + 1
-
-                normalized = np.clip(
-                    (band - low) / (high - low),
-                    0,
-                    1,
-                )
-
-                rgb[:, :, channel] = (
-                    normalized * 255
-                ).astype(np.uint8)
-
-            return Image.fromarray(rgb), gsd, crs_name
-
+            return _read_geotiff(_file_bytes, band_order)
         except ImportError:
             raise RuntimeError(
-                "Untuk membaca GeoTIFF, tambahkan rasterio "
-                "ke requirements.txt."
+                "Untuk membaca GeoTIFF, tambahkan rasterio ke requirements.txt."
             )
-
+        except RuntimeError:
+            raise
         except Exception as error:
-            raise RuntimeError(
-                f"Gagal membaca GeoTIFF: {error}"
-            )
+            raise RuntimeError(f"Gagal membaca GeoTIFF: {error}")
 
-    image = Image.open(io.BytesIO(file_bytes)).convert("RGB")
-
-    return image, gsd, crs_name
+    image = Image.open(io.BytesIO(_file_bytes))
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    return image, None, None, None
 
 
-def create_preview(image):
-    """Membuat pratinjau agar ukuran gambar tidak terlalu besar."""
-
+def create_preview(image, max_width=MAX_PREVIEW_WIDTH):
     width, height = image.size
-
-    if width <= MAX_PREVIEW_WIDTH:
+    if width <= max_width:
         return image.copy()
 
-    new_height = int(
-        height * MAX_PREVIEW_WIDTH / width
-    )
-
-    return image.resize(
-        (MAX_PREVIEW_WIDTH, new_height),
-        Image.Resampling.LANCZOS,
-    )
+    new_height = int(height * max_width / width)
+    return image.resize((max_width, new_height), Image.Resampling.LANCZOS)
 
 
 # =========================================================
-# FUNGSI PROMPT DAN SEGMENTASI
+# KLIK PADA GAMBAR
 # =========================================================
 
-def run_segmentation(model, image, points, labels):
-    predictor = SamPredictor(model)
+def parse_click(click, image_size, preview_size):
+    """
+    Mengubah koordinat klik (pada gambar yang tampil di browser)
+    menjadi koordinat piksel citra asli.
+    Memakai lebar/tinggi tampilan sebenarnya dari komponen,
+    sehingga tetap akurat walau gambar diperkecil oleh layar.
+    """
+    image_w, image_h = image_size
+    shown_w = click.get("width") or preview_size[0]
+    shown_h = click.get("height") or preview_size[1]
 
-    image_array = np.array(image.convert("RGB"))
-    predictor.set_image(image_array)
+    x = int(click["x"] * image_w / shown_w)
+    y = int(click["y"] * image_h / shown_h)
 
-    point_array = np.array(
-        points,
-        dtype=np.float32,
-    )
+    x = min(max(x, 0), image_w - 1)
+    y = min(max(y, 0), image_h - 1)
 
-    label_array = np.array(
-        labels,
-        dtype=np.int32,
-    )
-
-    masks, scores, _ = predictor.predict(
-        point_coords=point_array,
-        point_labels=label_array,
-        multimask_output=True,
-    )
-
-    best_index = int(np.argmax(scores))
-
-    return (
-        masks[best_index],
-        float(scores[best_index]),
-    )
+    click_id = click.get("unix_time") or (click["x"], click["y"])
+    return x, y, click_id
 
 
-def create_overlay(image, mask, alpha=0.45):
-    """Menampilkan mask dengan warna hijau di atas citra asli."""
-
-    base = image.convert("RGBA")
-
-    mask_array = np.asarray(mask).astype(bool)
-
-    color_layer = np.zeros(
-        (mask_array.shape[0], mask_array.shape[1], 4),
-        dtype=np.uint8,
-    )
-
-    color_layer[mask_array] = [
-        35, 190, 105, int(255 * alpha)
-    ]
-
-    overlay = Image.alpha_composite(
-        base,
-        Image.fromarray(color_layer, mode="RGBA"),
-    )
-
-    return overlay.convert("RGB")
-
-
-def create_prompt_preview(image, points, labels):
-    """Menggambar titik prompt pada pratinjau citra."""
+def annotate_preview(image, prompt_points, prompt_labels, calib_points=None):
+    """Menggambar titik prompt (bulat) dan titik kalibrasi (kotak biru)."""
 
     preview = image.copy().convert("RGB")
     draw = ImageDraw.Draw(preview)
+    radius = max(5, int(preview.width / 120))
 
-    for point, label in zip(points, labels):
-        x, y = point
+    if calib_points:
+        points = [tuple(p) for p in calib_points]
+        blue = (30, 100, 230)
 
-        radius = max(5, int(preview.width / 120))
+        if len(points) == 2:
+            draw.line(points, fill=blue, width=3)
 
-        if label == 1:
-            color = (30, 200, 90)
-        else:
-            color = (235, 65, 65)
+        for x, y in points:
+            draw.rectangle(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill=blue,
+                outline="white",
+                width=2,
+            )
 
+    for (x, y), label in zip(prompt_points, prompt_labels):
+        color = (30, 200, 90) if label == 1 else (235, 65, 65)
         draw.ellipse(
-            (
-                x - radius,
-                y - radius,
-                x + radius,
-                y + radius,
-            ),
+            (x - radius, y - radius, x + radius, y + radius),
             fill=color,
             outline="white",
             width=2,
         )
 
     return preview
+
+
+def to_preview_coords(points, scale_x, scale_y):
+    return [(int(x / scale_x), int(y / scale_y)) for x, y in points]
+
+
+# =========================================================
+# SEGMENTASI
+# =========================================================
+
+def get_predictor(model, image, image_hash):
+    """Embedding citra dihitung sekali saja per citra (hemat waktu)."""
+
+    if (
+        st.session_state.predictor is None
+        or st.session_state.predictor_hash != image_hash
+    ):
+        predictor = SamPredictor(model)
+        predictor.set_image(np.array(image.convert("RGB")))
+        st.session_state.predictor = predictor
+        st.session_state.predictor_hash = image_hash
+
+    return st.session_state.predictor
+
+
+def run_prediction(predictor, points, labels):
+    masks, scores, _ = predictor.predict(
+        point_coords=np.array(points, dtype=np.float32),
+        point_labels=np.array(labels, dtype=np.int32),
+        multimask_output=True,
+    )
+    return masks.astype(bool), [float(s) for s in scores]
+
+
+def create_overlay(image, layers, alpha=0.45):
+    """layers: daftar (mask, warna RGB)."""
+
+    array = np.array(image.convert("RGB")).astype(np.float32)
+
+    for mask, color in layers:
+        m = np.asarray(mask).astype(bool)
+        array[m] = array[m] * (1 - alpha) + np.array(color, dtype=np.float32) * alpha
+
+    return Image.fromarray(array.astype(np.uint8))
 
 
 # =========================================================
@@ -430,44 +550,50 @@ def calculate_iou_dice(prediction, ground_truth):
     ground_truth = np.asarray(ground_truth).astype(bool)
 
     if prediction.shape != ground_truth.shape:
-        raise ValueError(
-            "Ukuran mask prediksi dan ground truth harus sama."
-        )
+        raise ValueError("Ukuran mask prediksi dan ground truth harus sama.")
 
-    intersection = np.logical_and(
-        prediction,
-        ground_truth,
-    ).sum()
-
-    union = np.logical_or(
-        prediction,
-        ground_truth,
-    ).sum()
-
+    intersection = np.logical_and(prediction, ground_truth).sum()
+    union = np.logical_or(prediction, ground_truth).sum()
     total = prediction.sum() + ground_truth.sum()
 
-    iou = (
-        intersection / union
-        if union > 0
-        else 1.0
-    )
-
-    dice = (
-        (2 * intersection) / total
-        if total > 0
-        else 1.0
-    )
+    iou = intersection / union if union > 0 else 1.0
+    dice = (2 * intersection) / total if total > 0 else 1.0
 
     return float(iou), float(dice)
 
 
-def read_ground_truth(uploaded_mask):
-    """Membaca ground truth sebagai mask biner."""
+def read_ground_truth(uploaded_mask, target_shape=None, auto_resize=False):
+    """Membaca ground truth sebagai mask biner (mendukung PNG/JPG/GeoTIFF)."""
 
-    image = Image.open(uploaded_mask).convert("L")
-    array = np.asarray(image)
+    name = uploaded_mask.name.lower()
+    data = uploaded_mask.getvalue()
+    array = None
 
-    return array > 0
+    if name.endswith((".tif", ".tiff")):
+        try:
+            from rasterio.io import MemoryFile
+
+            with MemoryFile(data) as memory_file:
+                with memory_file.open() as dataset:
+                    array = dataset.read(1)
+        except ImportError:
+            array = None
+
+    if array is None:
+        array = np.asarray(Image.open(io.BytesIO(data)).convert("L"))
+
+    # Mask berlabel 0/1 -> ambang 0; mask 0/255 (atau JPG ber-noise) -> ambang 127
+    threshold = 0 if array.max() <= 1 else 127
+    binary = array > threshold
+
+    if auto_resize and target_shape is not None and binary.shape != target_shape:
+        resized = Image.fromarray(binary.astype(np.uint8) * 255).resize(
+            (target_shape[1], target_shape[0]),
+            Image.Resampling.NEAREST,
+        )
+        binary = np.asarray(resized) > 127
+
+    return binary
 
 
 # =========================================================
@@ -481,40 +607,38 @@ def image_to_bytes(image, image_format="PNG"):
 
 
 def mask_to_bytes(mask):
-    mask_image = Image.fromarray(
-        (np.asarray(mask).astype(np.uint8) * 255)
-    )
-
+    mask_image = Image.fromarray(np.asarray(mask).astype(np.uint8) * 255)
     return image_to_bytes(mask_image)
 
 
-def create_csv_report(
-    image_name,
-    gsd,
-    pixel_count,
-    area_m2,
-    area_ha,
-    iou=None,
-    dice=None,
-    model_score=None,
-):
-    report = pd.DataFrame(
-        [
-            {
-                "Nama Citra": image_name,
-                "Model": MODEL_NAME,
-                "GSD (meter/piksel)": gsd,
-                "Jumlah Piksel Mangrove": pixel_count,
-                "Luas (m2)": area_m2,
-                "Luas (hektare)": area_ha,
-                "IoU": iou,
-                "Dice": dice,
-                "Predicted Score": model_score,
-            }
-        ]
-    )
+def mask_to_geotiff_bytes(mask, geo):
+    """Mask biner (1 = mangrove) dengan georeferensi yang sama seperti citra asal."""
 
-    return report.to_csv(index=False).encode("utf-8-sig")
+    import rasterio
+    from rasterio.io import MemoryFile
+    from rasterio.transform import Affine
+
+    height, width = mask.shape
+    profile = {
+        "driver": "GTiff",
+        "height": height,
+        "width": width,
+        "count": 1,
+        "dtype": "uint8",
+        "transform": Affine(*geo["transform"]),
+        "compress": "lzw",
+    }
+    if geo.get("crs_wkt"):
+        profile["crs"] = geo["crs_wkt"]
+
+    with MemoryFile() as memory_file:
+        with memory_file.open(**profile) as dataset:
+            dataset.write(np.asarray(mask).astype(np.uint8), 1)
+        return memory_file.read()
+
+
+def create_csv_report(row):
+    return pd.DataFrame([row]).to_csv(index=False).encode("utf-8-sig")
 
 
 # =========================================================
@@ -524,11 +648,19 @@ def create_csv_report(
 DEFAULT_STATE = {
     "points": [],
     "labels": [],
-    "mask": None,
-    "model_score": None,
+    "candidates": None,
+    "scores": None,
+    "selected_candidate": 0,
+    "saved_mask": None,
+    "saved_count": 0,
     "image_hash": None,
     "image_name": None,
-    "last_click": None,
+    "last_click_id": None,
+    "calib_points": [],
+    "last_calib_id": None,
+    "predictor": None,
+    "predictor_hash": None,
+    "export": None,
 }
 
 for key, value in DEFAULT_STATE.items():
@@ -537,11 +669,23 @@ for key, value in DEFAULT_STATE.items():
 
 
 def reset_segmentation():
+    """Menghapus prompt dan kandidat aktif. (last_click_id sengaja tidak dihapus,
+    agar klik lama tidak ditambahkan ulang setelah rerun.)"""
     st.session_state.points = []
     st.session_state.labels = []
-    st.session_state.mask = None
-    st.session_state.model_score = None
-    st.session_state.last_click = None
+    st.session_state.candidates = None
+    st.session_state.scores = None
+    st.session_state.selected_candidate = 0
+
+
+def reset_all():
+    reset_segmentation()
+    st.session_state.saved_mask = None
+    st.session_state.saved_count = 0
+    st.session_state.calib_points = []
+    st.session_state.predictor = None
+    st.session_state.predictor_hash = None
+    st.session_state.export = None
 
 
 # =========================================================
@@ -550,9 +694,7 @@ def reset_segmentation():
 
 st.markdown(
     """
-    <div class="main-title">
-        🌿 Mangrove Mapping Dashboard
-    </div>
+    <div class="main-title">🌿 Mangrove Mapping Dashboard</div>
     <div class="subtitle">
         Pemetaan tutupan mangrove menggunakan
         Segment Anything Model berbasis prompt.
@@ -563,54 +705,15 @@ st.markdown(
 
 
 # =========================================================
-# SIDEBAR
-# =========================================================
-
-with st.sidebar:
-    st.markdown("## 🌱 Pengaturan")
-
-    st.markdown("**Model segmentasi**")
-    st.info(
-        f"{MODEL_NAME}\n\n"
-        "Model digunakan untuk segmentasi berbasis prompt."
-    )
-
-    st.markdown("---")
-
-    st.markdown("**Panduan penggunaan**")
-    st.markdown(
-        """
-        1. Unggah citra mangrove.
-        2. Tentukan jenis prompt.
-        3. Klik objek pada citra.
-        4. Jalankan segmentasi.
-        5. Periksa hasil dan luas.
-        6. Unggah ground truth untuk evaluasi.
-        """
-    )
-
-    st.markdown("---")
-
-    st.caption(
-        "IoU dan Dice dihitung dengan membandingkan "
-        "mask prediksi terhadap ground truth."
-    )
-
-
-# =========================================================
-# MEMUAT MODEL OTOMATIS
+# MEMUAT MODEL
 # =========================================================
 
 if not CHECKPOINT_PATH.exists():
-    with st.spinner(
-        "Menyiapkan model MobileSAM untuk pertama kali..."
-    ):
+    with st.spinner("Menyiapkan model MobileSAM untuk pertama kali..."):
         try:
             download_checkpoint()
         except Exception as error:
-            st.error(
-                f"Gagal mengunduh model: {error}"
-            )
+            st.error(f"Gagal mengunduh model: {error}")
             st.info(
                 "Pastikan aplikasi memiliki akses internet "
                 "dan URL checkpoint dapat diakses."
@@ -619,20 +722,53 @@ if not CHECKPOINT_PATH.exists():
 
 try:
     with st.spinner("Memuat model MobileSAM..."):
-        sam_model, DEVICE = load_sam_model(
-            str(CHECKPOINT_PATH),
-            MODEL_TYPE,
-        )
-
+        sam_model, DEVICE = load_sam_model(str(CHECKPOINT_PATH), MODEL_TYPE)
 except Exception as error:
-    st.error(
-        f"Model gagal dimuat: {error}"
-    )
+    st.error(f"Model gagal dimuat: {error}")
     st.stop()
 
 
 # =========================================================
-# UPLOAD CITRA
+# SIDEBAR
+# =========================================================
+
+with st.sidebar:
+    st.markdown("## 🌱 Pengaturan")
+
+    st.info(
+        f"{MODEL_NAME}\n\nPerangkat: {'GPU' if DEVICE == 'cuda' else 'CPU'}"
+    )
+
+    overlay_alpha = st.slider(
+        "Transparansi overlay",
+        min_value=0.1,
+        max_value=0.9,
+        value=0.45,
+        step=0.05,
+    )
+
+    st.markdown("---")
+    st.markdown("**Panduan penggunaan**")
+    st.markdown(
+        """
+        1. Unggah citra mangrove.
+        2. Tetapkan GSD (resolusi spasial).
+        3. Klik titik positif (+) pada mangrove dan negatif (−) pada non-mangrove.
+        4. Jalankan segmentasi, pilih kandidat mask terbaik.
+        5. Simpan segmen, ulangi untuk area mangrove lain.
+        6. Periksa luas, evaluasi, lalu unduh hasil.
+        """
+    )
+
+    st.markdown("---")
+    st.caption(
+        "IoU dan Dice dihitung dengan membandingkan "
+        "mask prediksi terhadap ground truth."
+    )
+
+
+# =========================================================
+# 1. UPLOAD CITRA
 # =========================================================
 
 st.markdown(
@@ -658,83 +794,242 @@ if uploaded_image is None:
     )
     st.stop()
 
-
-# Membuat identitas citra untuk mendeteksi perubahan file.
-current_hash = hashlib.md5(
-    uploaded_image.getvalue()
-).hexdigest()
+file_bytes = uploaded_image.getvalue()
+current_hash = hashlib.md5(file_bytes).hexdigest()
+is_geotiff = uploaded_image.name.lower().endswith((".tif", ".tiff"))
 
 if st.session_state.image_hash != current_hash:
-    reset_segmentation()
+    reset_all()
     st.session_state.image_hash = current_hash
     st.session_state.image_name = uploaded_image.name
 
-try:
-    original_image, metadata_gsd, crs_name = image_to_rgb(
-        uploaded_image
-    )
+band_order = (1, 2, 3)
+if is_geotiff:
+    with st.sidebar:
+        st.markdown("---")
+        st.markdown("**Band GeoTIFF → RGB**")
+        st.caption(
+            "Untuk Sentinel-2 (B2,B3,B4,...) urutan RGB biasanya band 3, 2, 1."
+        )
+        band_r = st.number_input("Band merah (R)", 1, 50, 1, key="band_r")
+        band_g = st.number_input("Band hijau (G)", 1, 50, 2, key="band_g")
+        band_b = st.number_input("Band biru (B)", 1, 50, 3, key="band_b")
+        band_order = (int(band_r), int(band_g), int(band_b))
 
+try:
+    original_image, metadata_gsd, crs_name, geo_info = load_image(
+        file_bytes,
+        current_hash,
+        uploaded_image.name,
+        band_order,
+    )
 except Exception as error:
     st.error(str(error))
     st.stop()
 
-
 image_width, image_height = original_image.size
-
 preview_image = create_preview(original_image)
-
 preview_width, preview_height = preview_image.size
-
 scale_x = image_width / preview_width
 scale_y = image_height / preview_height
 
-
-# =========================================================
-# INFORMASI CITRA
-# =========================================================
-
 info_col1, info_col2, info_col3 = st.columns(3)
-
 with info_col1:
     st.metric("Lebar Citra", f"{image_width:,} px")
-
 with info_col2:
     st.metric("Tinggi Citra", f"{image_height:,} px")
-
 with info_col3:
-    st.metric(
-        "Perangkat",
-        "GPU" if DEVICE == "cuda" else "CPU",
-    )
+    st.metric("Jenis File", "GeoTIFF" if is_geotiff else "PNG / JPG")
 
 if crs_name:
     st.caption(f"Sistem koordinat: {crs_name}")
 
+if max(image_width, image_height) > 2048:
+    st.warning(
+        "Citra berukuran besar. SAM memproses citra pada sisi terpanjang "
+        "1024 piksel, sehingga detail kecil bisa hilang pada citra yang "
+        "sangat besar. Pertimbangkan memotong (crop) citra per area."
+    )
+
 
 # =========================================================
-# PENGATURAN GSD
+# 2. GSD / RESOLUSI SPASIAL
 # =========================================================
 
 st.markdown(
-    '<div class="section-title">2. Pengaturan Resolusi Spasial</div>',
+    '<div class="section-title">2. Pengaturan Resolusi Spasial (GSD)</div>',
     unsafe_allow_html=True,
 )
 
-gsd_col1, gsd_col2 = st.columns([1, 2])
+gsd = None
+gsd_method_label = ""
 
-with gsd_col1:
-    if metadata_gsd is not None:
-        st.success(
-            f"GSD GeoTIFF terdeteksi: {metadata_gsd:.4f} meter/piksel"
+if metadata_gsd is not None:
+    gsd_method_label = "Metadata GeoTIFF"
+    st.success(
+        f"GSD terdeteksi dari metadata GeoTIFF: {metadata_gsd:.4f} meter/piksel"
+    )
+    gsd = st.number_input(
+        "GSD (meter/piksel)",
+        min_value=0.0001,
+        value=float(metadata_gsd),
+        step=0.1,
+        format="%.4f",
+        help="Nilai awal diambil dari metadata. Ubah hanya jika Anda yakin.",
+    )
+
+else:
+    if is_geotiff:
+        st.warning(
+            "GeoTIFF ini tidak memiliki CRS/georeferensi yang valid, "
+            "jadi GSD harus ditentukan manual."
         )
 
-        gsd = st.number_input(
-            "GSD (meter/piksel)",
-            min_value=0.0001,
-            value=float(metadata_gsd),
-            step=0.1,
-            format="%.4f",
-            help="Nilai awal diambil dari metadata GeoTIFF.",
+    st.markdown(
+        """
+        <div class="info-card">
+            GSD = jarak di permukaan bumi (meter) yang diwakili oleh satu piksel.
+            Untuk citra PNG/JPG hasil tangkapan layar peta, pilih cara
+            penentuan GSD di bawah. <b>Kalibrasi skala bar</b> paling andal
+            dibanding zoom level.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    method = st.radio(
+        "Cara menentukan GSD",
+        [M_CLICK, M_TYPE, M_ZOOM, M_MANUAL],
+        horizontal=True,
+        key="gsd_method",
+    )
+    gsd_method_label = method
+
+    if method in (M_CLICK, M_TYPE):
+        real_col1, real_col2 = st.columns([2, 1])
+        with real_col1:
+            real_length = st.number_input(
+                "Panjang sebenarnya yang ditunjukkan skala bar",
+                min_value=0.001,
+                value=50.0,
+                step=10.0,
+                help="Contoh: skala bar pada peta menunjukkan 50 m.",
+            )
+        with real_col2:
+            unit_name = st.selectbox("Satuan", list(UNIT_TO_METER.keys()))
+        real_length_m = real_length * UNIT_TO_METER[unit_name]
+
+        pixel_length = None
+
+        if method == M_CLICK:
+            st.markdown(
+                "Klik **ujung kiri**, lalu **ujung kanan** garis skala bar "
+                "pada citra di bawah (kotak biru)."
+            )
+
+            calib_points = st.session_state.calib_points
+            calib_image = annotate_preview(
+                preview_image,
+                [],
+                [],
+                to_preview_coords(calib_points, scale_x, scale_y),
+            )
+
+            calib_click = streamlit_image_coordinates(
+                calib_image,
+                key=f"calib_{current_hash}",
+            )
+
+            if calib_click is not None:
+                cx, cy, cid = parse_click(
+                    calib_click,
+                    (image_width, image_height),
+                    (preview_width, preview_height),
+                )
+                if cid != st.session_state.last_calib_id:
+                    st.session_state.last_calib_id = cid
+                    if len(calib_points) >= 2:
+                        st.session_state.calib_points = []
+                    st.session_state.calib_points.append([cx, cy])
+                    st.rerun()
+
+            if len(calib_points) == 2:
+                pixel_length = math.dist(calib_points[0], calib_points[1])
+                st.caption(
+                    f"Panjang skala bar pada citra: {pixel_length:.1f} piksel"
+                )
+            else:
+                st.caption(
+                    f"Titik kalibrasi: {len(calib_points)}/2. "
+                    "Klik lagi setelah 2 titik untuk mengulang."
+                )
+
+            if st.button(
+                "↩️ Ulangi Kalibrasi",
+                disabled=len(calib_points) == 0,
+                **BTN,
+            ):
+                st.session_state.calib_points = []
+                st.rerun()
+
+            st.caption(
+                "Catatan: klik dilakukan pada pratinjau "
+                f"({preview_width}px). Ketelitian ±1–2 piksel pada skala bar "
+                "yang pendek bisa menggeser GSD; gunakan skala bar terpanjang "
+                "yang tersedia."
+            )
+
+        else:
+            pixel_length = st.number_input(
+                "Panjang skala bar pada citra (piksel)",
+                min_value=1.0,
+                value=100.0,
+                step=1.0,
+                help="Ukur dengan alat ukur piksel (mis. Paint, GIMP, atau Photoshop).",
+            )
+
+        if pixel_length:
+            gsd = real_length_m / pixel_length
+
+    elif method == M_ZOOM:
+        zoom_col1, zoom_col2, zoom_col3 = st.columns(3)
+        with zoom_col1:
+            zoom_level = st.number_input(
+                "Zoom level peta", min_value=0, max_value=23, value=17, step=1
+            )
+        with zoom_col2:
+            latitude = st.number_input(
+                "Lintang lokasi (derajat)",
+                min_value=-85.0,
+                max_value=85.0,
+                value=-4.0,
+                step=0.1,
+                format="%.4f",
+                help="Selatan bernilai negatif.",
+            )
+        with zoom_col3:
+            dpr = st.number_input(
+                "Faktor skala layar (DPR)",
+                min_value=1.0,
+                max_value=4.0,
+                value=1.0,
+                step=0.5,
+                help="Layar retina/HiDPI biasanya 2.0. Screenshot dari layar "
+                "2× memiliki piksel dua kali lebih rapat.",
+            )
+
+        gsd = (
+            156543.03392
+            * math.cos(math.radians(latitude))
+            / (2 ** zoom_level)
+            / dpr
+        )
+
+        st.caption(
+            "Rumus Web Mercator (ubin 256 px): GSD = 156543,03 × cos(lintang) "
+            "÷ 2^zoom ÷ DPR. Berlaku jika screenshot tidak di-resize/crop-resize. "
+            "Peta berbasis ubin 512 px (Mapbox/MapLibre) memakai zoom yang "
+            "bergeser 1 level. Hasilnya hanya perkiraan."
         )
 
     else:
@@ -744,25 +1039,32 @@ with gsd_col1:
             value=10.0,
             step=0.5,
             format="%.4f",
-            help="Masukkan resolusi spasial citra secara manual.",
+            help="Mis. Sentinel-2 band 10 m → 10.",
         )
 
-with gsd_col2:
-    st.markdown(
-        """
-        <div class="info-card">
-            GSD adalah ukuran jarak di permukaan bumi
-            yang direpresentasikan oleh satu piksel.
-            Untuk citra Sentinel-2 band resolusi 10 m,
-            masukkan 10 meter/piksel.
-        </div>
-        """,
-        unsafe_allow_html=True,
+if gsd is not None:
+    footprint_w = image_width * gsd
+    footprint_h = image_height * gsd
+    st.success(
+        f"GSD terpakai: **{gsd:.4f} meter/piksel** · "
+        f"cakupan citra ≈ {footprint_w:,.0f} × {footprint_h:,.0f} m "
+        f"({footprint_w * footprint_h / 10_000:,.2f} ha)"
+    )
+    st.caption(
+        "Cek kewajaran: cakupan di atas harus sesuai dengan ukuran area "
+        "yang Anda ketahui di lapangan/peta."
+    )
+    if gsd < 0.01 or gsd > 500:
+        st.warning("Nilai GSD tampak tidak wajar. Periksa kembali input Anda.")
+else:
+    st.warning(
+        "GSD belum ditetapkan. Segmentasi tetap bisa dijalankan, "
+        "tetapi estimasi luas baru muncul setelah GSD diisi."
     )
 
 
 # =========================================================
-# PROMPT SEGMENTASI
+# 3. PROMPT SEGMENTASI
 # =========================================================
 
 st.markdown(
@@ -784,32 +1086,16 @@ with prompt_col2:
     st.markdown(
         """
         <div class="info-card">
-            <b>Positif (+)</b>: titik pada objek mangrove.<br>
-            <b>Negatif (-)</b>: titik pada objek yang bukan mangrove.
+            <b>Positif (+)</b>: titik pada mangrove.<br>
+            <b>Negatif (-)</b>: titik pada objek bukan mangrove.
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-
-st.markdown(
-    """
-    <div class="info-card">
-        Klik beberapa titik pada citra untuk memberikan prompt.
-        Gunakan titik positif pada area mangrove dan titik negatif
-        pada area non-mangrove.
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-# Tampilkan gambar dengan titik yang sudah dipilih.
-prompt_image = create_prompt_preview(
+prompt_image = annotate_preview(
     preview_image,
-    [
-        (int(x / scale_x), int(y / scale_y))
-        for x, y in st.session_state.points
-    ],
+    to_preview_coords(st.session_state.points, scale_x, scale_y),
     st.session_state.labels,
 )
 
@@ -819,266 +1105,272 @@ clicked_position = streamlit_image_coordinates(
 )
 
 if clicked_position is not None:
-    click_x = int(clicked_position["x"])
-    click_y = int(clicked_position["y"])
+    px, py, pid = parse_click(
+        clicked_position,
+        (image_width, image_height),
+        (preview_width, preview_height),
+    )
 
-    click_key = (click_x, click_y)
-
-    if (
-        click_key != st.session_state.last_click
-        and 0 <= click_x < preview_width
-        and 0 <= click_y < preview_height
-    ):
-        original_x = int(click_x * scale_x)
-        original_y = int(click_y * scale_y)
-
-        label = (
-            1
-            if prompt_type == "Positif (+)"
-            else 0
-        )
-
-        st.session_state.points.append(
-            [original_x, original_y]
-        )
-
-        st.session_state.labels.append(label)
-
-        st.session_state.last_click = click_key
-
+    if pid != st.session_state.last_click_id:
+        st.session_state.last_click_id = pid
+        st.session_state.points.append([px, py])
+        st.session_state.labels.append(1 if prompt_type == "Positif (+)" else 0)
         st.rerun()
-
-
-# =========================================================
-# DAFTAR PROMPT
-# =========================================================
-
-prompt_count_col1, prompt_count_col2 = st.columns(2)
 
 positive_count = st.session_state.labels.count(1)
 negative_count = st.session_state.labels.count(0)
 
-with prompt_count_col1:
+count_col1, count_col2 = st.columns(2)
+with count_col1:
     st.metric("Prompt Positif", positive_count)
-
-with prompt_count_col2:
+with count_col2:
     st.metric("Prompt Negatif", negative_count)
 
-
 if st.session_state.points:
-    prompt_data = []
-
-    for index, (point, label) in enumerate(
-        zip(
-            st.session_state.points,
-            st.session_state.labels,
-        ),
-        start=1,
-    ):
-        prompt_data.append(
-            {
-                "No.": index,
-                "Jenis Prompt": (
-                    "Positif" if label == 1 else "Negatif"
-                ),
-                "X (piksel)": point[0],
-                "Y (piksel)": point[1],
-            }
-        )
-
-    st.dataframe(
-        pd.DataFrame(prompt_data),
-        use_container_width=True,
-        hide_index=True,
-    )
-
+    with st.expander(f"Daftar prompt ({len(st.session_state.points)})"):
+        prompt_table = pd.DataFrame(
+            [
+                {
+                    "No.": i,
+                    "Jenis Prompt": "Positif" if lab == 1 else "Negatif",
+                    "X (piksel)": pt[0],
+                    "Y (piksel)": pt[1],
+                }
+                for i, (pt, lab) in enumerate(
+                    zip(st.session_state.points, st.session_state.labels),
+                    start=1,
+                )
+            ]
+        ).set_index("No.")
+        st.table(prompt_table)
 
 button_col1, button_col2 = st.columns(2)
 
 with button_col1:
     if st.button(
         "↩️ Hapus Prompt Terakhir",
-        use_container_width=True,
         disabled=len(st.session_state.points) == 0,
+        **BTN,
     ):
         st.session_state.points.pop()
         st.session_state.labels.pop()
-        st.session_state.mask = None
-        st.session_state.model_score = None
-        st.session_state.last_click = None
+        st.session_state.candidates = None
+        st.session_state.scores = None
         st.rerun()
 
 with button_col2:
     if st.button(
         "🗑️ Reset Semua Prompt",
-        use_container_width=True,
         disabled=len(st.session_state.points) == 0,
+        **BTN,
     ):
         reset_segmentation()
         st.rerun()
 
-
-# =========================================================
-# JALANKAN SEGMENTASI
-# =========================================================
-
 st.markdown("---")
 
-run_button = st.button(
-    "🌿 Jalankan Segmentasi Mangrove",
-    type="primary",
-    use_container_width=True,
-)
-
-if run_button:
+if st.button("🌿 Jalankan Segmentasi Mangrove", type="primary", **BTN):
     if len(st.session_state.points) == 0:
-        st.warning(
-            "Tambahkan minimal satu titik prompt terlebih dahulu."
-        )
+        st.warning("Tambahkan minimal satu titik prompt terlebih dahulu.")
 
     elif 1 not in st.session_state.labels:
-        st.warning(
-            "Tambahkan minimal satu prompt positif pada area mangrove."
-        )
+        st.warning("Tambahkan minimal satu prompt positif pada area mangrove.")
 
     else:
         try:
-            with st.spinner(
-                "MobileSAM sedang melakukan segmentasi..."
-            ):
-                mask, score = run_segmentation(
-                    sam_model,
-                    original_image,
+            with st.spinner("MobileSAM sedang melakukan segmentasi..."):
+                predictor = get_predictor(sam_model, original_image, current_hash)
+                masks, scores = run_prediction(
+                    predictor,
                     st.session_state.points,
                     st.session_state.labels,
                 )
 
-                st.session_state.mask = mask
-                st.session_state.model_score = score
-
-            st.success(
-                "Segmentasi berhasil dilakukan."
-            )
+            st.session_state.candidates = masks
+            st.session_state.scores = scores
+            st.session_state.selected_candidate = int(np.argmax(scores))
+            st.success("Segmentasi berhasil dilakukan.")
 
         except Exception as error:
-            st.error(
-                f"Segmentasi gagal: {error}"
-            )
+            st.error(f"Segmentasi gagal: {error}")
 
 
 # =========================================================
-# HASIL SEGMENTASI
+# 4. KANDIDAT MASK & HASIL AKHIR
 # =========================================================
 
-if st.session_state.mask is not None:
+current_mask = None
 
-    mask = st.session_state.mask
-
+if st.session_state.candidates is not None:
     st.markdown(
-        '<div class="section-title">4. Hasil Segmentasi</div>',
+        '<div class="section-title">4. Pilih Kandidat Mask</div>',
         unsafe_allow_html=True,
     )
 
-    overlay_image = create_overlay(
-        original_image,
-        mask,
+    candidate_scores = st.session_state.scores
+
+    st.radio(
+        "SAM menghasilkan beberapa kandidat. Pilih yang paling pas:",
+        options=list(range(len(candidate_scores))),
+        format_func=lambda i: f"Kandidat {i + 1} · skor {candidate_scores[i]:.3f}",
+        horizontal=True,
+        key="selected_candidate",
+    )
+
+    current_mask = st.session_state.candidates[st.session_state.selected_candidate]
+
+    st.caption(
+        "Skor tinggi tidak selalu berarti paling benar. "
+        "Bandingkan dengan overlay di bawah."
+    )
+
+saved_mask = st.session_state.saved_mask
+
+if current_mask is None and saved_mask is None:
+    result_mask = None
+elif saved_mask is None:
+    result_mask = current_mask
+elif current_mask is None:
+    result_mask = saved_mask
+else:
+    result_mask = np.logical_or(saved_mask, current_mask)
+
+if result_mask is not None:
+    st.markdown(
+        '<div class="section-title">5. Hasil Segmentasi</div>',
+        unsafe_allow_html=True,
+    )
+
+    layers = []
+    if saved_mask is not None:
+        layers.append((saved_mask, GREEN))
+    if current_mask is not None:
+        layers.append((current_mask, AMBER))
+
+    display_overlay = create_preview(
+        create_overlay(original_image, layers, overlay_alpha),
+        MAX_RESULT_WIDTH,
     )
 
     result_col1, result_col2 = st.columns(2)
-
     with result_col1:
         st.markdown("**Citra Asli**")
-        st.image(
-            original_image,
-            use_container_width=True,
-        )
-
+        st.image(create_preview(original_image, MAX_RESULT_WIDTH), **IMG)
     with result_col2:
         st.markdown("**Hasil Segmentasi**")
-        st.image(
-            overlay_image,
-            use_container_width=True,
-        )
+        st.image(display_overlay, **IMG)
 
-    # -----------------------------------------------------
-    # PERHITUNGAN LUAS
-    # -----------------------------------------------------
-
-    pixel_count = int(
-        np.asarray(mask).astype(bool).sum()
+    st.caption(
+        "Hijau = segmen yang sudah disimpan · Kuning = segmen aktif "
+        "(belum disimpan). Luas dihitung dari gabungan keduanya."
     )
 
-    area_m2 = pixel_count * (gsd ** 2)
-    area_ha = area_m2 / 10_000
+    save_col1, save_col2 = st.columns(2)
+
+    with save_col1:
+        if st.button(
+            "➕ Simpan Segmen Aktif ke Hasil Akhir",
+            disabled=current_mask is None,
+            **BTN,
+        ):
+            if saved_mask is None:
+                st.session_state.saved_mask = current_mask.copy()
+            else:
+                st.session_state.saved_mask = np.logical_or(saved_mask, current_mask)
+            st.session_state.saved_count += 1
+            st.session_state.export = None
+            reset_segmentation()
+            st.rerun()
+
+    with save_col2:
+        if st.button(
+            "🧹 Hapus Semua Segmen Tersimpan",
+            disabled=saved_mask is None,
+            **BTN,
+        ):
+            st.session_state.saved_mask = None
+            st.session_state.saved_count = 0
+            st.session_state.export = None
+            st.rerun()
+
+    if st.session_state.saved_count:
+        st.caption(f"Segmen tersimpan: {st.session_state.saved_count}")
+
+    # -----------------------------------------------------
+    # ESTIMASI LUAS
+    # -----------------------------------------------------
+
+    pixel_count = int(np.asarray(result_mask).sum())
+    coverage_percent = pixel_count / (image_width * image_height) * 100
 
     st.markdown(
-        '<div class="section-title">5. Estimasi Luas Mangrove</div>',
+        '<div class="section-title">6. Estimasi Luas Mangrove</div>',
         unsafe_allow_html=True,
     )
 
-    metric1, metric2, metric3 = st.columns(3)
+    area_m2 = area_ha = None
 
-    with metric1:
-        st.markdown(
-            f"""
-            <div class="metric-card">
-                <div class="metric-label">Jumlah Piksel Mangrove</div>
-                <div class="metric-value">{pixel_count:,}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+    if gsd is not None:
+        area_m2 = pixel_count * (gsd ** 2)
+        area_ha = area_m2 / 10_000
+
+        metric1, metric2, metric3, metric4 = st.columns(4)
+        cards = [
+            (metric1, "Jumlah Piksel Mangrove", f"{pixel_count:,}"),
+            (metric2, "Estimasi Luas (m²)", f"{area_m2:,.2f}"),
+            (metric3, "Estimasi Luas (ha)", f"{area_ha:,.4f}"),
+            (metric4, "Porsi dari Citra", f"{coverage_percent:.2f}%"),
+        ]
+        for column, label, value in cards:
+            with column:
+                st.markdown(
+                    f"""
+                    <div class="metric-card">
+                        <div class="metric-label">{label}</div>
+                        <div class="metric-value">{value}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        st.caption(
+            "Rumus: Luas = jumlah piksel mangrove × GSD². Perhitungan "
+            "mengasumsikan ukuran piksel seragam dan GSD dalam meter. "
+            "Pada screenshot peta Web Mercator, piksel di lintang tinggi "
+            "tidak sepenuhnya seragam terhadap jarak nyata."
         )
+    else:
+        st.warning("Isi GSD pada langkah 2 untuk menghitung luas.")
 
-    with metric2:
+    if current_mask is not None and st.session_state.scores is not None:
         st.markdown(
-            f"""
-            <div class="metric-card">
-                <div class="metric-label">Estimasi Luas (m²)</div>
-                <div class="metric-value">{area_m2:,.2f}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+            "**Predicted score MobileSAM (kandidat aktif):** "
+            f"`{st.session_state.scores[st.session_state.selected_candidate]:.4f}`"
         )
-
-    with metric3:
-        st.markdown(
-            f"""
-            <div class="metric-card">
-                <div class="metric-label">Estimasi Luas (ha)</div>
-                <div class="metric-value">{area_ha:,.4f}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
+        st.warning(
+            "Predicted score dari model bukan nilai akurasi evaluasi. "
+            "IoU dan Dice harus dihitung terhadap ground truth."
         )
-
-    st.caption(
-        "Rumus: Luas = jumlah piksel mangrove × GSD². "
-        "Perhitungan mengasumsikan ukuran piksel seragam "
-        "dan GSD dinyatakan dalam meter."
-    )
-
-    st.markdown(
-        f"**Predicted score MobileSAM:** `{st.session_state.model_score:.4f}`"
-    )
-
-    st.warning(
-        "Predicted score dari model bukan nilai akurasi evaluasi. "
-        "Nilai IoU dan Dice harus dihitung dengan membandingkan "
-        "hasil segmentasi terhadap ground truth."
-    )
 
     # -----------------------------------------------------
     # EVALUASI GROUND TRUTH
     # -----------------------------------------------------
 
     st.markdown(
-        '<div class="section-title">6. Evaluasi IoU dan Dice</div>',
+        '<div class="section-title">7. Evaluasi IoU dan Dice</div>',
         unsafe_allow_html=True,
     )
 
     st.write(
-        "Unggah mask ground truth yang sudah disiapkan "
-        "dan memiliki ukuran serta posisi yang sama dengan citra."
+        "Unggah mask ground truth (putih/nilai > 0 = mangrove) yang "
+        "sejajar secara spasial dengan citra."
+    )
+
+    auto_resize_gt = st.checkbox(
+        "Ubah ukuran ground truth otomatis jika dimensinya berbeda",
+        value=False,
+        help="Memakai nearest-neighbor. Hanya benar jika ground truth "
+        "mencakup area yang persis sama dengan citra.",
     )
 
     ground_truth_file = st.file_uploader(
@@ -1093,107 +1385,143 @@ if st.session_state.mask is not None:
     if ground_truth_file is not None:
         try:
             ground_truth = read_ground_truth(
-                ground_truth_file
+                ground_truth_file,
+                target_shape=result_mask.shape,
+                auto_resize=auto_resize_gt,
             )
 
-            if ground_truth.shape != mask.shape:
+            if ground_truth.shape != result_mask.shape:
                 st.error(
-                    "Ukuran ground truth tidak sama dengan "
-                    "hasil prediksi. Samakan dimensi dan "
-                    "pastikan keduanya sejajar secara spasial."
+                    "Ukuran ground truth tidak sama dengan hasil prediksi "
+                    f"({ground_truth.shape[1]}×{ground_truth.shape[0]} vs "
+                    f"{result_mask.shape[1]}×{result_mask.shape[0]}). "
+                    "Samakan dimensi atau centang opsi ubah ukuran otomatis."
                 )
-
             else:
-                iou_value, dice_value = calculate_iou_dice(
-                    mask,
-                    ground_truth,
-                )
+                iou_value, dice_value = calculate_iou_dice(result_mask, ground_truth)
 
-                evaluation_col1, evaluation_col2 = st.columns(2)
-
-                with evaluation_col1:
-                    st.metric(
-                        "Intersection over Union (IoU)",
-                        f"{iou_value:.4f}",
-                    )
-
-                with evaluation_col2:
-                    st.metric(
-                        "Dice Coefficient",
-                        f"{dice_value:.4f}",
-                    )
+                eval_col1, eval_col2 = st.columns(2)
+                with eval_col1:
+                    st.metric("Intersection over Union (IoU)", f"{iou_value:.4f}")
+                with eval_col2:
+                    st.metric("Dice Coefficient", f"{dice_value:.4f}")
 
                 st.markdown("**Perbandingan Mask**")
-
                 compare_col1, compare_col2 = st.columns(2)
 
                 with compare_col1:
                     st.caption("Ground Truth")
                     st.image(
-                        ground_truth.astype(np.uint8) * 255,
-                        use_container_width=True,
+                        create_preview(
+                            Image.fromarray(ground_truth.astype(np.uint8) * 255),
+                            MAX_RESULT_WIDTH,
+                        ),
+                        **IMG,
                     )
-
                 with compare_col2:
                     st.caption("Prediksi MobileSAM")
                     st.image(
-                        mask.astype(np.uint8) * 255,
-                        use_container_width=True,
+                        create_preview(
+                            Image.fromarray(result_mask.astype(np.uint8) * 255),
+                            MAX_RESULT_WIDTH,
+                        ),
+                        **IMG,
                     )
 
         except Exception as error:
-            st.error(
-                f"Gagal membaca ground truth: {error}"
-            )
+            st.error(f"Gagal membaca ground truth: {error}")
 
     # -----------------------------------------------------
     # EKSPOR HASIL
     # -----------------------------------------------------
 
     st.markdown(
-        '<div class="section-title">7. Unduh Hasil</div>',
+        '<div class="section-title">8. Unduh Hasil</div>',
         unsafe_allow_html=True,
     )
 
-    download_col1, download_col2, download_col3 = st.columns(3)
+    signature = (
+        f"{current_hash}-{pixel_count}-"
+        f"{round(gsd, 6) if gsd else 'na'}-{iou_value}"
+    )
 
-    with download_col1:
-        st.download_button(
-            "⬇️ Unduh Mask",
-            data=mask_to_bytes(mask),
-            file_name="mask_segmentasi_mangrove.png",
-            mime="image/png",
-            use_container_width=True,
-        )
+    if st.button("📦 Siapkan File Unduhan", **BTN):
+        with st.spinner("Menyiapkan file..."):
+            export_overlay = create_overlay(
+                original_image,
+                [(result_mask, GREEN)],
+                overlay_alpha,
+            )
 
-    with download_col2:
-        st.download_button(
-            "⬇️ Unduh Overlay",
-            data=image_to_bytes(overlay_image),
-            file_name="overlay_mangrove.png",
-            mime="image/png",
-            use_container_width=True,
-        )
+            geotiff_bytes = None
+            if geo_info is not None:
+                try:
+                    geotiff_bytes = mask_to_geotiff_bytes(result_mask, geo_info)
+                except Exception:
+                    geotiff_bytes = None
 
-    with download_col3:
-        report_csv = create_csv_report(
-            image_name=uploaded_image.name,
-            gsd=gsd,
-            pixel_count=pixel_count,
-            area_m2=area_m2,
-            area_ha=area_ha,
-            iou=iou_value,
-            dice=dice_value,
-            model_score=st.session_state.model_score,
-        )
+            report_row = {
+                "Nama Citra": uploaded_image.name,
+                "Model": MODEL_NAME,
+                "Cara Penentuan GSD": gsd_method_label,
+                "GSD (meter/piksel)": gsd,
+                "Jumlah Piksel Mangrove": pixel_count,
+                "Porsi dari Citra (%)": round(coverage_percent, 4),
+                "Luas (m2)": area_m2,
+                "Luas (hektare)": area_ha,
+                "Jumlah Segmen Tersimpan": st.session_state.saved_count,
+                "IoU": iou_value,
+                "Dice": dice_value,
+            }
 
-        st.download_button(
-            "⬇️ Unduh Laporan CSV",
-            data=report_csv,
-            file_name="laporan_segmentasi_mangrove.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+            st.session_state.export = {
+                "sig": signature,
+                "mask": mask_to_bytes(result_mask),
+                "overlay": image_to_bytes(export_overlay),
+                "csv": create_csv_report(report_row),
+                "geotiff": geotiff_bytes,
+            }
+
+    export = st.session_state.export
+
+    if export is not None and export["sig"] == signature:
+        columns = st.columns(4 if export["geotiff"] else 3)
+
+        with columns[0]:
+            st.download_button(
+                "⬇️ Unduh Mask (PNG)",
+                data=export["mask"],
+                file_name="mask_segmentasi_mangrove.png",
+                mime="image/png",
+                **BTN,
+            )
+        with columns[1]:
+            st.download_button(
+                "⬇️ Unduh Overlay",
+                data=export["overlay"],
+                file_name="overlay_mangrove.png",
+                mime="image/png",
+                **BTN,
+            )
+        with columns[2]:
+            st.download_button(
+                "⬇️ Unduh Laporan CSV",
+                data=export["csv"],
+                file_name="laporan_segmentasi_mangrove.csv",
+                mime="text/csv",
+                **BTN,
+            )
+        if export["geotiff"]:
+            with columns[3]:
+                st.download_button(
+                    "⬇️ Mask GeoTIFF (GIS)",
+                    data=export["geotiff"],
+                    file_name="mask_mangrove_georef.tif",
+                    mime="image/tiff",
+                    **BTN,
+                )
+    elif export is not None:
+        st.info("Hasil berubah sejak file terakhir disiapkan. Klik “Siapkan File Unduhan” lagi.")
 
 
 # =========================================================
@@ -1204,9 +1532,8 @@ st.markdown("---")
 
 st.markdown(
     """
-    <div style="text-align:center; color:#829087; font-size:12px;">
-        Mangrove Mapping Dashboard · MobileSAM ·
-        Segmentasi Berbasis Prompt
+    <div style="text-align:center; color:#4a5c53; font-size:12px;">
+        Mangrove Mapping Dashboard · MobileSAM · Segmentasi Berbasis Prompt
     </div>
     """,
     unsafe_allow_html=True,
