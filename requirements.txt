@@ -5,6 +5,6 @@ pandas
 Pillow
 torch
 torchvision
-git+https://github.com/ChaoningZhang/MobileSAM.git
-streamlit-image-coordinates
 rasterio
+streamlit-image-coordinates
+git+https://github.com/ChaoningZhang/MobileSAM.git
