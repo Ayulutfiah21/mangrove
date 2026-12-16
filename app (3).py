@@ -475,6 +475,8 @@ def switch_image(image_id):
         reset_prompts()
         st.session_state.pop("predictor", None)
         st.session_state.pop("embedded_id", None)
+        st.session_state.calib_gsd = None
+        reset_calib()
 
 
 # --------------------------------------------------------------------------- #
@@ -535,15 +537,22 @@ def sidebar(loaded):
         st.header("📐 Pengaturan")
         meta_gsd = loaded[0]["gsd"] if loaded else None
         key = f"gsd_{loaded[2] if loaded else 'none'}"
+        st.session_state.setdefault(key, float(meta_gsd) if meta_gsd else None)
         gsd = st.number_input(
             "GSD (meter per piksel)",
             min_value=0.001, max_value=1000.0, step=0.001, format="%.4f",
-            value=float(meta_gsd) if meta_gsd else None,
+            value=None,
             placeholder="Isi sesuai citra Anda", key=key,
         )
         source = "-"
         if gsd is not None:
-            source = "metadata GeoTIFF" if meta_gsd and abs(gsd - meta_gsd) < 1e-4 else "input manual"
+            calib = st.session_state.calib_gsd
+            if meta_gsd and abs(gsd - meta_gsd) < 1e-4:
+                source = "metadata GeoTIFF"
+            elif calib and abs(gsd - calib) < 1e-4:
+                source = "kalibrasi garis skala"
+            else:
+                source = "input manual"
         if loaded and loaded[0]["note"]:
             st.caption("ℹ️ " + loaded[0]["note"])
         elif loaded:
@@ -561,6 +570,85 @@ def sidebar(loaded):
         st.caption("Luas dihitung sebagai luas planimetrik mask: piksel × GSD² / 10.000. "
                    "Mask perlu divalidasi terhadap data acuan sebelum dipakai sebagai hasil penelitian.")
     return gsd, source, alpha
+
+
+def add_calib_click(point):
+    pts = st.session_state.calib_points
+    st.session_state.calib_points = (pts if len(pts) < 2 else []) + [point]  # klik ke-3 = ulang
+
+
+def reset_calib():
+    st.session_state.calib_points = []
+    st.session_state.calib_nonce += 1
+
+
+def apply_calib(image_id, gsd):
+    """Callback: berjalan sebelum widget GSD dibuat, sehingga nilainya boleh diubah."""
+    st.session_state[f"gsd_{image_id}"] = gsd
+    st.session_state.calib_gsd = gsd
+
+
+def calibration_section(info, image_id):
+    """Hitung GSD dari dua klik pada garis skala atau jarak yang diketahui."""
+    with st.container(border=True):
+        if not st.toggle("📏 Kalibrasi GSD dari garis skala peta", key=f"calib_on_{image_id}"):
+            st.caption("Aktifkan jika citra berupa screenshot peta yang memuat garis skala.")
+            return
+        rgb = info["rgb"]
+        height, width = rgb.shape[:2]
+        st.markdown("**1.** Klik ujung kiri garis skala. **2.** Klik ujung kanannya. "
+                    "**3.** Isi jaraknya, lalu klik **Pakai GSD ini**.")
+        zoom = st.checkbox("Perbesar pojok kanan bawah (letak skala Google Maps)", value=True,
+                           key=f"calib_zoom_{image_id}", on_change=reset_calib)
+        x0, y0 = (int(width * 0.7), int(height * 0.85)) if zoom else (0, 0)
+        view = Image.fromarray(rgb[y0:, x0:])
+        disp_w = CANVAS_MAX_WIDTH if zoom else min(view.width, CANVAS_MAX_WIDTH)
+        scale = disp_w / view.width
+        view = view.resize((disp_w, max(1, round(view.height * scale))),
+                           Image.NEAREST if scale > 1 else Image.LANCZOS)
+
+        points = st.session_state.calib_points
+        draw = ImageDraw.Draw(view)
+        marks = [((x - x0) * scale, (y - y0) * scale) for x, y in points]
+        if len(marks) == 2:
+            draw.line(marks, fill=NEG_COLOR, width=2)
+        for cx, cy in marks:
+            draw.line([cx, cy - 14, cx, cy + 14], fill=NEG_COLOR, width=2)
+            draw.line([cx - 6, cy, cx + 6, cy], fill=NEG_COLOR, width=2)
+
+        value = streamlit_image_coordinates(
+            view, key=f"calib_{image_id}_{st.session_state.calib_nonce}",
+            width="stretch", cursor="crosshair",
+        )
+        if value and value["unix_time"] != st.session_state.calib_click and value["width"]:
+            st.session_state.calib_click = value["unix_time"]
+            x = x0 + value["x"] * view.width / value["width"] / scale
+            y = y0 + value["y"] * view.height / value["height"] / scale
+            add_calib_click((min(width - 1.0, max(0.0, x)), min(height - 1.0, max(0.0, y))))
+            st.rerun()
+
+        left, right = st.columns([2, 1])
+        distance = left.number_input("Jarak sebenarnya (meter)", min_value=0.1, value=None, step=10.0,
+                                     placeholder="misalnya 50", key=f"calib_m_{image_id}")
+        right.button("Ulangi klik", on_click=reset_calib, width="stretch", disabled=not points)
+
+        if len(points) < 2:
+            st.caption(f"Titik dipilih: {len(points)} dari 2.")
+            return
+        length = math.dist(*points)
+        if length < 20:
+            st.warning("Kedua titik terlalu berdekatan. Klik **Ulangi klik**.")
+            return
+        if distance is None:
+            st.info(f"Panjang garis: {length:.1f} piksel. Sekarang isi jaraknya.")
+            return
+        gsd = round(distance / length, 4)
+        if not 0.001 <= gsd <= 1000:
+            st.warning("GSD di luar rentang wajar. Periksa jarak dan titik yang diklik.")
+            return
+        st.success(f"{distance:g} m ÷ {length:.1f} piksel = **GSD {gsd:.4f} m/piksel** "
+                   f"(salah klik 2 piksel ≈ ±{4 / length * 100:.0f}% pada luas)")
+        st.button("✅ Pakai GSD ini", type="primary", on_click=apply_calib, args=(image_id, gsd))
 
 
 def prompt_section(info, image_id, ckpt_ready):
@@ -730,21 +818,30 @@ def main():
     st.session_state.setdefault("result", None)
     st.session_state.setdefault("last_click", None)
     st.session_state.setdefault("canvas_nonce", 0)
+    st.session_state.setdefault("calib_points", [])
+    st.session_state.setdefault("calib_nonce", 0)
+    st.session_state.setdefault("calib_click", None)
+    st.session_state.setdefault("calib_gsd", None)
     render_cards(cards, None, None, 0, 0)
 
-    ckpt_ready = True
-    try:
-        ensure_checkpoint()
-    except RuntimeError as err:
-        ckpt_ready = False
-        st.error(f"{err}\n\nPeriksa koneksi internet dan ruang disk, lalu klik **Coba lagi**.")
-        st.button("🔄 Coba lagi")
+    # Setelah gagal, unduhan hanya diulang lewat tombol, bukan di setiap klik.
+    if st.session_state.get("ckpt_error") is None:
+        try:
+            ensure_checkpoint()
+        except RuntimeError as err:
+            st.session_state.ckpt_error = str(err)
+    error = st.session_state.get("ckpt_error")
+    ckpt_ready = error is None
+    if error:
+        st.error(f"{error}\n\nPeriksa koneksi internet dan ruang disk, lalu klik **Coba lagi**.")
+        st.button("🔄 Coba lagi", on_click=lambda: st.session_state.pop("ckpt_error", None))
 
     loaded = input_section()
     gsd, gsd_source, alpha = sidebar(loaded)
 
     if loaded:
         info, filename, image_id = loaded
+        calibration_section(info, image_id)
         prompt_section(info, image_id, ckpt_ready)
         if st.session_state.result is not None:
             result_section(info, filename, st.session_state.result, gsd, gsd_source, alpha)
